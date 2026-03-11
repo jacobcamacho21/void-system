@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VOID</title>
+    <link rel="stylesheet" href="../index_design.css">
+    <link rel="icon" type="image/png" href="../Void_Logo_W.png">
+</head>
+<body>
+    <div class="topbar">
+        <div class="logo">
+            <a href="../Index.html" class="logo-link">
+                <img src="../Void_Logo.png" alt="VOID logo">
+            </a>
+        </div>
+        
+        <nav>
+            <a href="../Index.html" class="link">HOME</a>
+            <a href="../All_Products.html" class="link">ALL PRODUCTS</a>
+            <a href="../Apparel.html" class="link">APPAREL</a>
+        </nav>
+
+        <div class="nav-icons">
+            <a href="../Search.html"><img src="../Icons/Search.png" alt="Search"></a>
+            <a href="#" id="cart-btn" ><img src="../Icons/Cart.png"  alt="Cart"></a>
+            <a href="../Accounts.html"><img src="../Icons/User.png" alt="Profile"></a>
+        </div>
+    </div>
+
+    <div class="cart" id="cart">
+        <h2 class="cart-title">Your Cart</h2>
+        <div class="cart-content">
+            <div class="cart-box">
+                <img src="../NoSignal.png" class="cart-img">
+                <div class="cart-detail">
+                    <h2 class="cart-product-title">No Signal</h2>
+                    <span class="cart-price">₱350.00</span>
+                    <div class="cart-quantity">
+                        <button id="decrement">-</button>
+                        <span class="number">1</span>
+                        <button id="increment">+</button>
+                    </div>
+                </div>
+            </div>
+            <img src="../Icons/trash.png" class="v-cart-remove" id="cart-remove">
+        </div>
+        <div class="total">
+            <div class="total-title">Total:</div>
+            <div class="total-price">₱0</div>
+        </div>
+        <button class="btn-buy">Check Out</button>
+        <img src="../Icons/close.png" class="v-cart-close" id="cart-close">
+    
+    </div>
+
+    <div class="product-detail">
+        <img src="../Philemon.png" alt="Philemon" class="product-image">
+        <div class="product-info">
+            <h1>Philemon</h1>
+            <p class="price">₱400.00</p>
+            <p class="description">Oversized cotton tee, drop shoulder construction, stippled anime-style character illustration with butterfly motif and "The butterfly, guiding transformation, embodying growth" typography at center chest.</p>
+            
+            
+            <div class="product-options">
+                <div class="option-group">
+                    <label for="size">Size</label>
+                    <select id="size" class="option-select">
+                        <option value="">Select Size</option>
+                        <option value="s">S</option>
+                        <option value="m">M</option>
+                        <option value="l">L</option>
+                        <option value="xl">XL</option>
+                    </select>
+                </div>
+                
+                
+            </div> 
+            
+            <button class="add-to-cart">Add to Cart</button>
+            
+            <div class="size-chart">
+                <h3>Size Chart</h3>
+                <div class="size-chart-table">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Size (INT)</th>
+                                <th>Width <span class="muted">(inch)</span></th>
+                                <th>Top Length <span class="muted">(inch)</span></th>
+                                <th>Sleeve Length <span class="muted">(inch)</span></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td>S</td>
+                                <td>20</td>
+                                <td>26.5</td>
+                                <td>9.5</td>
+                            </tr>
+                            <tr>
+                                <td>M</td>
+                                <td>21</td>
+                                <td>27.5</td>
+                                <td>10</td>
+                            </tr>
+                            <tr>
+                                <td>L</td>
+                                <td>22</td>
+                                <td>28</td>
+                                <td>10.5</td>
+                            </tr>
+                            <tr>
+                                <td>XL</td>
+                                <td>23</td>
+                                <td>29.5</td>
+                                <td>11</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    <p class="size-note">The measurements may vary slightly.</p>
+                    
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <footer class="footer">
+    <div class="footer-content">
+        <img src="../Void_Logo_W.png" alt="VOID logo"class="footer-logo">
+
+        <div class="footer-links">
+            <a href="#">About</a>
+            <a href="#">Contact</a>
+            <a href="#">Socials</a>
+        </div>
+
+        <p class="copyright">
+            © 2024 VOID Clothing. All rights reserved.
+        </p>
+    </div>
+</footer>
+
+<script src="../script.js"></script>
+</body>
+</html>
