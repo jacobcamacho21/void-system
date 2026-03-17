@@ -3,7 +3,7 @@
 $host = "localhost";
 $user = "root";
 $password = "";
-$database = "users_db";
+$database = "customers_db";
 
 $conn = new mysqli($host, $user, $password, $database);
 

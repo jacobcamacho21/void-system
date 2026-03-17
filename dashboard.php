@@ -27,10 +27,9 @@ $conn->query("CREATE TABLE IF NOT EXISTS products (
 )");
 
 $conn->query("CREATE TABLE IF NOT EXISTS orders (
-    order_id INT AUTO_INCREMENT PRIMARY KEY,
+    id INT AUTO_INCREMENT PRIMARY KEY,
     customer_id INT NULL,
     customer_name VARCHAR(255) NOT NULL,
-    order_ref VARCHAR(40) NULL,
     product_id INT NULL,
     product_name VARCHAR(255) NOT NULL,
     product_size VARCHAR(50) NULL,
@@ -58,7 +57,15 @@ if ($revenueResult && $row = $revenueResult->fetch_assoc()) {
     $dashboardMetrics['revenue'] = (float) ($row['revenue'] ?? 0);
 }
 
-$ordersResult = $conn->query("SELECT COUNT(DISTINCT COALESCE(order_ref, CONCAT('LEGACY-', order_id))) AS total_orders FROM orders");
+
+
+// Detect correct primary key column for orders table
+$orderPkCol = 'id';
+$checkOrderId = $conn->query("SHOW COLUMNS FROM orders LIKE 'order_id'");
+if ($checkOrderId && $checkOrderId->num_rows > 0) {
+    $orderPkCol = 'order_id';
+}
+$ordersResult = $conn->query("SELECT COUNT(DISTINCT $orderPkCol) AS total_orders FROM orders");
 if ($ordersResult && $row = $ordersResult->fetch_assoc()) {
     $dashboardMetrics['orders'] = (int) ($row['total_orders'] ?? 0);
 }
@@ -72,24 +79,39 @@ if ($productStatsResult && $row = $productStatsResult->fetch_assoc()) {
 }
 
 $trendMap = [];
-$trendQuery = "SELECT DATE(created_at) AS day_key, COALESCE(SUM(quantity * unit_price), 0) AS day_total
+
+// Detect correct primary key column for orders table
+$orderPkCol = 'id';
+$checkOrderId = $conn->query("SHOW COLUMNS FROM orders LIKE 'order_id'");
+if ($checkOrderId && $checkOrderId->num_rows > 0) {
+    $orderPkCol = 'order_id';
+}
+// Query for both revenue and order count per day
+$trendQuery = "SELECT DATE(created_at) AS day_key, COALESCE(SUM(quantity * unit_price), 0) AS day_total, COUNT(DISTINCT $orderPkCol) AS order_count
                FROM orders
                WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL {$intervalDays} DAY)
                GROUP BY DATE(created_at)";
 $trendResult = $conn->query($trendQuery);
+$trendMap = [];
+$orderCountMap = [];
 if ($trendResult) {
     while ($row = $trendResult->fetch_assoc()) {
         $dayKey = (string) ($row['day_key'] ?? '');
         if ($dayKey !== '') {
             $trendMap[$dayKey] = (float) ($row['day_total'] ?? 0);
+            $orderCountMap[$dayKey] = (int) ($row['order_count'] ?? 0);
         }
     }
 }
 
+
+// Prepare both revenue and order count arrays for the chart
 $trendValues = [];
+$orderCountValues = [];
 for ($i = $intervalDays; $i >= 0; $i--) {
     $dateKey = date('Y-m-d', strtotime("-{$i} days"));
     $trendValues[] = $trendMap[$dateKey] ?? 0.0;
+    $orderCountValues[] = $orderCountMap[$dateKey] ?? 0;
 }
 
 $chartWidth = 940;

@@ -6,7 +6,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit();
 }
 
-$_SESSION = [];
+unset($_SESSION['username']);
 
 if (ini_get('session.use_cookies')) {
     $params = session_get_cookie_params();

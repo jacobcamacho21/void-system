@@ -1,3 +1,82 @@
+/* --- PROFILE PAGE LAYOUT CLEAN OVERRIDE --- */
+.profile-container, .profile-left-col, .profile-orders-col {
+    box-sizing: border-box;
+}
+.profile-container {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    max-width: 1200px;
+    margin: 40px auto;
+    width: 100%;
+    gap: 48px;
+}
+.profile-left-col {
+    width: 400px;
+    min-width: 340px;
+    max-width: 420px;
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
+    align-items: stretch;
+}
+.profile-orders-col {
+    flex: 1 1 0;
+    min-width: 340px;
+    max-width: 1000px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    align-items: stretch;
+}
+@media (max-width: 900px) {
+    .profile-container {
+        flex-direction: column;
+        gap: 24px;
+        width: 100%;
+    }
+    .profile-left-col, .profile-orders-col {
+        max-width: 100vw;
+        width: 100vw;
+        min-width: 0;
+    }
+}
+    flex-direction: column !important;
+    gap: 32px !important;
+    align-items: stretch !important;
+    height: 100vh !important;
+}
+.profile-orders-col {
+    flex: 1 1 0 !important;
+    min-width: 340px !important;
+    max-width: 1000px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 18px !important;
+    align-items: stretch !important;
+    height: 100vh !important;
+}
+@media (max-width: 900px) {
+    .profile-container {
+        flex-direction: column !important;
+        gap: 24px !important;
+        width: 100vw !important;
+    }
+    .profile-left-col, .profile-orders-col {
+        max-width: 100vw !important;
+        width: 100vw !important;
+        min-width: 0 !important;
+        height: auto !important;
+    }
+}
+.cart-box .v-cart-remove {
+    width: 18px !important;
+    height: 18px !important;
+    margin-left: 8px;
+    margin-right: 0;
+    object-fit: contain;
+    flex-shrink: 0;
+}
  * {
     box-sizing: border-box;
     margin: 0;
@@ -197,7 +276,24 @@ nav a {
     width: auto;
     height: auto;
     display: block;
-    object-fit: contain; 
+    object-fit: contain;
+    transform: scale(1.14);
+    opacity: 0;
+    filter: brightness(0);
+    animation: homepage-zoom-out 0.8s ease-out forwards;
+}
+
+@keyframes homepage-zoom-out {
+    from {
+        transform: scale(1.14);
+        opacity: 0;
+        filter: brightness(0);
+    }
+    to {
+        transform: scale(1);
+        opacity: 1;
+        filter: brightness(1);
+    }
 }
 
 .products-section {
@@ -458,17 +554,17 @@ nav a {
 .cart {
     position: fixed;
     top: 0;
-    right: -100%;
-    width: 360px;
-    height: 100%;
+    right: -400px;
+    width: 400px;
+    height: 100vh;
     background: #fff;
-    box-shadow: -1px 0 4px rgba(0,0,0,0.05);
-    transition: right 0.3s ease;
-    z-index: 1001;
+    box-shadow: -2px 0 8px rgba(0,0,0,0.08);
+    z-index: 9999;
+    transition: right 0.3s cubic-bezier(.77,0,.18,1);
+    display: flex;
     flex-direction: column;
     padding: 65px 20px 40px;
-    overflow: auto;
-    transition: right 0.3s ease;
+    overflow-y: auto;
 }
 .cart-active {
     right: 0;
@@ -535,11 +631,12 @@ nav a {
     cursor: default;
 }
 
-#cart-remove {
-    width: 22px;
-    height: 22px;
+.v-cart-remove {
+    width: 18px;
+    height: 18px;
     cursor: pointer;
-    margin-left: 297px;
+    margin-left: 8px;
+    flex-shrink: 0;
 }
 
 .total {

@@ -160,15 +160,9 @@ $customers = $conn->query("SELECT customer_id AS id, customer_name AS name, addr
                         <img src="img/search.png.png" class="search-icon" alt="">
                         <input type="text" id="customerSearch" class="search-input" placeholder="Search customers...">
                     </div>
-                    <?php if ($isAdmin): ?>
-                        <div class="customer-actions">
-                        <button type="button" onclick="openCustomerModal()">Add Customer</button>
-                        </div>
-                    <?php else: ?>
                         <div class="customer-actions">
                         
                         </div>
-                    <?php endif; ?>
                 </div>
             </div>
 
@@ -218,26 +212,7 @@ $customers = $conn->query("SELECT customer_id AS id, customer_name AS name, addr
     </div>
 </div>
 
-<?php if ($isAdmin): ?>
-<div id="customerModal" class="modal">
-    <div class="modal-content">
-        <span class="close" onclick="closeCustomerModal()">&times;</span>
-        <h3>Add Customer</h3>
-        <form method="POST" action="">
-            <input type="hidden" name="action" value="add">
-            <label for="name">Name:</label>
-            <input type="text" id="name" name="name" required>
 
-            <label for="address">Address:</label>
-            <input type="text" id="address" name="address" required>
-
-            <label for="contact_number">Contact Number:</label>
-            <input type="text" id="contact_number" name="contact_number" required>
-
-            <button type="submit">Save Customer</button>
-        </form>
-    </div>
-</div>
 
 <div id="editCustomerModal" class="modal">
     <div class="modal-content">
@@ -258,29 +233,13 @@ $customers = $conn->query("SELECT customer_id AS id, customer_name AS name, addr
 
             <button type="submit">Save Changes</button>
         </form>
-
-        <form method="POST" action="" onsubmit="return confirm('Delete this customer?');" style="margin-top: 10px;">
-            <input type="hidden" name="action" value="delete">
-            <input type="hidden" id="delete_customer_id" name="customer_id">
-            <button type="submit">Delete Customer</button>
-        </form>
     </div>
 </div>
-<?php endif; ?>
+
 
 <script>
-<?php if ($isAdmin): ?>
-function openCustomerModal() {
-    document.getElementById('customerModal').style.display = 'block';
-}
-
-function closeCustomerModal() {
-    document.getElementById('customerModal').style.display = 'none';
-}
-
 function openEditCustomerModal(id, name, address, contactNumber) {
     document.getElementById('edit_customer_id').value = id;
-    document.getElementById('delete_customer_id').value = id;
     document.getElementById('edit_name').value = name;
     document.getElementById('edit_address').value = address;
     document.getElementById('edit_contact_number').value = contactNumber;
@@ -292,18 +251,11 @@ function closeEditCustomerModal() {
 }
 
 window.onclick = function(event) {
-    const addModal = document.getElementById('customerModal');
     const editModal = document.getElementById('editCustomerModal');
-
-    if (event.target === addModal) {
-        addModal.style.display = 'none';
-    }
-
     if (event.target === editModal) {
         editModal.style.display = 'none';
     }
 };
-<?php endif; ?>
 
 document.addEventListener('DOMContentLoaded', function() {
     const searchInput = document.getElementById('customerSearch');

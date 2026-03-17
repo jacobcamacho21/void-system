@@ -12,11 +12,12 @@ $role = strtolower(trim((string) ($_SESSION['role'] ?? '')));
 $isAdmin = ($role === 'admin');
 $canCreateOrder = in_array($role, ['admin', 'staff'], true);
 
+
+// Ensure 'orders' table exists with all required columns
 $conn->query("CREATE TABLE IF NOT EXISTS orders (
-    order_id INT AUTO_INCREMENT PRIMARY KEY,
+    id INT AUTO_INCREMENT PRIMARY KEY,
     customer_id INT NULL,
     customer_name VARCHAR(255) NOT NULL,
-    order_ref VARCHAR(40) NULL,
     product_id INT NULL,
     product_name VARCHAR(255) NOT NULL,
     product_size VARCHAR(50) NULL,
@@ -24,6 +25,47 @@ $conn->query("CREATE TABLE IF NOT EXISTS orders (
     unit_price DECIMAL(10,2) NOT NULL DEFAULT 0.00,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 )");
+
+// Add missing columns if needed
+$columns = [
+    'customer_id' => "INT NULL",
+    'customer_name' => "VARCHAR(255) NOT NULL",
+    'product_id' => "INT NULL",
+    'product_name' => "VARCHAR(255) NOT NULL",
+    'product_size' => "VARCHAR(50) NULL",
+    'quantity' => "INT NOT NULL",
+    'unit_price' => "DECIMAL(10,2) NOT NULL DEFAULT 0.00",
+    'created_at' => "TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+];
+// Only add id column if it does not exist and there is no other AUTO_INCREMENT column
+$checkId = $conn->query("SHOW COLUMNS FROM orders LIKE 'id'");
+if (!$checkId || $checkId->num_rows === 0) {
+    // Check if any AUTO_INCREMENT column exists
+    $autoInc = $conn->query("SHOW COLUMNS FROM orders WHERE Extra LIKE '%auto_increment%'");
+    if (!$autoInc || $autoInc->num_rows === 0) {
+        $conn->query("ALTER TABLE orders ADD COLUMN id INT AUTO_INCREMENT PRIMARY KEY FIRST");
+    }
+}
+foreach ($columns as $col => $def) {
+    $check = $conn->query("SHOW COLUMNS FROM orders LIKE '$col'");
+    if (!$check || $check->num_rows === 0) {
+        // Always add created_at as the last column
+        $extra = ($col === 'created_at') ? 'AFTER unit_price' : '';
+        $sql = "ALTER TABLE orders ADD COLUMN $col $def $extra";
+        if (!$conn->query($sql)) {
+            // Try fallback: nullable column
+            if ($col === 'created_at') {
+                $fallbackSql = "ALTER TABLE orders ADD COLUMN created_at TIMESTAMP NULL $extra";
+                if (!$conn->query($fallbackSql)) {
+                    error_log("Failed to add created_at column (fallback): " . $conn->error);
+                    echo '<div style=\'color:red;\'>Warning: Could not add created_at column to orders table. Some features may not work.</div>';
+                }
+            } else {
+                error_log("Failed to add column $col: " . $conn->error);
+            }
+        }
+    }
+}
 
 $conn->query("CREATE TABLE IF NOT EXISTS products (
     product_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -44,15 +86,7 @@ if ($checkCustomerIdColumn && $checkCustomerIdColumn->num_rows > 0) {
     }
 }
 
-$hasOrderRefColumn = false;
-$checkOrderRefColumn = $conn->query("SHOW COLUMNS FROM orders LIKE 'order_ref'");
-if ($checkOrderRefColumn && $checkOrderRefColumn->num_rows > 0) {
-    $hasOrderRefColumn = true;
-} else {
-    if ($conn->query("ALTER TABLE orders ADD COLUMN order_ref VARCHAR(40) NULL AFTER customer_name")) {
-        $hasOrderRefColumn = true;
-    }
-}
+
 
 $hasUnitPriceColumn = false;
 $checkUnitPriceColumn = $conn->query("SHOW COLUMNS FROM orders LIKE 'unit_price'");
@@ -348,11 +382,12 @@ foreach ($productOptions as $productOption) {
     ];
 }
 
+
+
 $orderRows = $conn->query("SELECT
     order_id AS id,
+    customer_id,
     customer_name,
-    order_ref,
-    COALESCE(NULLIF(order_ref, ''), CONCAT('LEGACY-', order_id)) AS order_ref_display,
     product_id,
     product_name,
     product_size,
@@ -363,24 +398,54 @@ FROM orders
 ORDER BY order_id DESC
 LIMIT 300");
 
+// Build a map of customer_id => customer_name for quick lookup
+$customerNameMap = [];
+$customerRes = $conn->query("SELECT customer_id, customer_name FROM customers");
+if ($customerRes && $customerRes->num_rows > 0) {
+    while ($row = $customerRes->fetch_assoc()) {
+        $customerNameMap[(int)$row['customer_id']] = $row['customer_name'];
+    }
+}
+// Build a map of customer_id => most recent recipient_name from address table (from website DB)
+$addressNameMap = [];
+require_once __DIR__ . '/void-website/../config/config.php'; // $conn for website DB
+$web_conn = $conn;
+$addressRes = $web_conn->query("SELECT customer_id, recipient_name FROM address WHERE customer_id IS NOT NULL AND recipient_name != '' ORDER BY id DESC");
+if ($addressRes && $addressRes->num_rows > 0) {
+    while ($row = $addressRes->fetch_assoc()) {
+        $cid = (int)$row['customer_id'];
+        if (!isset($addressNameMap[$cid])) {
+            $addressNameMap[$cid] = $row['recipient_name'];
+        }
+    }
+}
+unset($web_conn);
+
 $orderSummaries = [];
 if ($orderRows && $orderRows->num_rows > 0) {
     while ($orderRow = $orderRows->fetch_assoc()) {
-        $orderRefDisplay = (string) ($orderRow['order_ref_display'] ?? '');
-        if ($orderRefDisplay === '') {
-            $orderRefDisplay = 'LEGACY-' . (int) $orderRow['id'];
+
+        // Always fetch customer name if missing
+        $customerName = (string) ($orderRow['customer_name'] ?? '');
+        if ($customerName === '' && isset($orderRow['customer_id'])) {
+            $cid = (int)$orderRow['customer_id'];
+            if (isset($addressNameMap[$cid])) {
+                $customerName = $addressNameMap[$cid];
+            } elseif (isset($customerNameMap[$cid])) {
+                $customerName = $customerNameMap[$cid];
+            }
         }
 
-        if (!isset($orderSummaries[$orderRefDisplay])) {
+        // Use order_id as the unique key for summaries
+        $orderKey = (int) $orderRow['id'];
+        if (!isset($orderSummaries[$orderKey])) {
             if (count($orderSummaries) >= 20) {
                 continue;
             }
 
-            $orderSummaries[$orderRefDisplay] = [
+            $orderSummaries[$orderKey] = [
                 'id' => (int) $orderRow['id'],
-                'order_ref' => $orderRefDisplay,
-                'order_ref_raw' => (string) ($orderRow['order_ref'] ?? ''),
-                'customer_name' => (string) ($orderRow['customer_name'] ?? ''),
+                'customer_name' => $customerName,
                 'created_at' => (string) ($orderRow['created_at'] ?? ''),
                 'items' => [],
                 'item_count' => 0,
@@ -400,16 +465,16 @@ if ($orderRows && $orderRows->num_rows > 0) {
         $quantity = (int) ($orderRow['quantity'] ?? 0);
         $lineTotal = $quantity * $unitPrice;
 
-        $orderSummaries[$orderRefDisplay]['items'][] = [
+        $orderSummaries[$orderKey]['items'][] = [
             'product_name' => $productName,
             'product_size' => $productSize,
             'quantity' => $quantity,
             'unit_price' => $unitPrice,
             'line_total' => $lineTotal
         ];
-        $orderSummaries[$orderRefDisplay]['item_count']++;
-        $orderSummaries[$orderRefDisplay]['total_qty'] += $quantity;
-        $orderSummaries[$orderRefDisplay]['subtotal'] += $lineTotal;
+        $orderSummaries[$orderKey]['item_count']++;
+        $orderSummaries[$orderKey]['total_qty'] += $quantity;
+        $orderSummaries[$orderKey]['subtotal'] += $lineTotal;
     }
 }
 
@@ -418,15 +483,37 @@ $ordersSummary = [
     'orders_today' => 0
 ];
 
-$ordersSummaryResult = $conn->query("SELECT
-    COUNT(DISTINCT COALESCE(NULLIF(order_ref, ''), CONCAT('LEGACY-', order_id))) AS total_orders,
-    COUNT(DISTINCT CASE WHEN DATE(created_at) = CURDATE() THEN COALESCE(NULLIF(order_ref, ''), CONCAT('LEGACY-', order_id)) END) AS orders_today
-FROM orders");
-
-if ($ordersSummaryResult && $ordersSummaryResult->num_rows > 0) {
-    $ordersSummaryRow = $ordersSummaryResult->fetch_assoc();
-    $ordersSummary['total_orders'] = (int) ($ordersSummaryRow['total_orders'] ?? 0);
-    $ordersSummary['orders_today'] = (int) ($ordersSummaryRow['orders_today'] ?? 0);
+// Fetch order summary from the correct orders DB (void_inventory)
+$ordersDbConn = new mysqli('localhost', 'root', '', 'void_inventory');
+if ($ordersDbConn->connect_error) {
+    // fallback to 0 if cannot connect
+    $ordersSummary = [ 'total_orders' => 0, 'orders_today' => 0 ];
+} else {
+    // Detect correct primary key column for orders table
+    $orderPkCol = 'id';
+    $checkOrderId = $ordersDbConn->query("SHOW COLUMNS FROM orders LIKE 'order_id'");
+    if ($checkOrderId && $checkOrderId->num_rows > 0) {
+        $orderPkCol = 'order_id';
+    }
+    $hasCreatedAt = false;
+    $checkCreatedAt = $ordersDbConn->query("SHOW COLUMNS FROM orders LIKE 'created_at'");
+    if ($checkCreatedAt && $checkCreatedAt->num_rows > 0) {
+        $hasCreatedAt = true;
+    }
+    if ($hasCreatedAt) {
+        $ordersSummaryResult = $ordersDbConn->query("SELECT
+            COUNT(DISTINCT $orderPkCol) AS total_orders,
+            COUNT(DISTINCT CASE WHEN DATE(created_at) = CURDATE() THEN $orderPkCol END) AS orders_today
+        FROM orders");
+    } else {
+        $ordersSummaryResult = $ordersDbConn->query("SELECT COUNT(DISTINCT $orderPkCol) AS total_orders, 0 AS orders_today FROM orders");
+    }
+    if ($ordersSummaryResult && $ordersSummaryResult->num_rows > 0) {
+        $ordersSummaryRow = $ordersSummaryResult->fetch_assoc();
+        $ordersSummary['total_orders'] = (int) ($ordersSummaryRow['total_orders'] ?? 0);
+        $ordersSummary['orders_today'] = (int) ($ordersSummaryRow['orders_today'] ?? 0);
+    }
+    $ordersDbConn->close();
 }
 ?>
 <!DOCTYPE html>
@@ -567,12 +654,12 @@ window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TA
             <div class="orders-summary-card">
                 <p class="orders-summary-label">Total orders</p>
                 <p class="orders-summary-value"><?php echo (int) $ordersSummary['total_orders']; ?></p>
-                <p class="orders-summary-note">All created orders in the system</p>
+                
             </div>
             <div class="orders-summary-card">
                 <p class="orders-summary-label">Orders today</p>
                 <p class="orders-summary-value"><?php echo (int) $ordersSummary['orders_today']; ?></p>
-                <p class="orders-summary-note">Orders created today for quick daily tracking</p>
+                
             </div>
         </div>
 
@@ -583,13 +670,6 @@ window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TA
                     <div class="inventory-search search-with-icon">
                         <img src="img/search.png.png" class="search-icon" alt="">
                         <input type="text" id="orderSearch" class="search-input" placeholder="Search orders...">
-                    </div>
-                    <div class="inventory-actions">
-                        <?php if ($canCreateOrder): ?>
-                            <button type="button" onclick="openOrderModal()">Create Order</button>
-                        <?php else: ?>
-                            <p>Only admin and staff can create orders.</p>
-                        <?php endif; ?>
                     </div>
                 </div>
             </div>
@@ -626,8 +706,6 @@ window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TA
                                 $total = $subtotal + $tax;
                                 $detailsPayload = [
                                     'order_id' => (int) $orderSummary['id'],
-                                    'delete_order_ref' => $orderSummary['order_ref'],
-                                    'delete_order_id' => (int) $orderSummary['id'],
                                     'customer_name' => $orderSummary['customer_name'],
                                     'created_at' => $orderSummary['created_at'],
                                     'items' => $orderSummary['items'],
@@ -648,7 +726,6 @@ window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TA
                                     <td>
                                         <form method="POST" action="" class="order-delete-form" onsubmit="return confirm('Delete this order?');">
                                             <input type="hidden" name="delete_order" value="1">
-                                            <input type="hidden" name="delete_order_ref" value="<?php echo htmlspecialchars($orderSummary['order_ref']); ?>">
                                             <input type="hidden" name="delete_order_id" value="<?php echo (int) $orderSummary['id']; ?>">
                                             <button type="submit" class="delete-icon-btn"><img src="img/delete.png.png" alt="Delete"></button>
                                         </form>
