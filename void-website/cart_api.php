@@ -12,19 +12,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $product = $_POST['product'];
     $size = $_POST['size'];
     $quantity = intval($_POST['quantity']);
-    // Normalize size to lowercase for comparison
-    $sizeLower = strtolower($size);
-    // Check stock (case-insensitive)
-    $stmt = $conn->prepare('SELECT stock FROM products WHERE product_name=? AND LOWER(product_size)=?');
-    $stmt->bind_param('ss', $product, $sizeLower);
+    $key = $product . '_' . $size;
+    // Check stock in DB before adding to cart
+    include_once '../config/dbInventory.php';
+    $stmt = $conn->prepare('SELECT stock FROM products WHERE product_name=? AND product_size=?');
+    $stmt->bind_param('ss', $product, $size);
     $stmt->execute();
     $result = $stmt->get_result();
     $row = $result->fetch_assoc();
-    if ($row && $row['stock'] >= $quantity) {
-        // Decrease stock
-        $conn->query("UPDATE products SET stock = stock - $quantity WHERE product_name='$product' AND LOWER(product_size)='$sizeLower'");
-        // Add to cart
-        $key = $product . '_' . $size;
+    $stmt->close();
+    $currentInCart = isset($_SESSION['cart'][$key]) ? $_SESSION['cart'][$key]['quantity'] : 0;
+    if ($row && $row['stock'] >= $currentInCart + $quantity) {
         if (isset($_SESSION['cart'][$key])) {
             $_SESSION['cart'][$key]['quantity'] += $quantity;
         } else {
@@ -45,9 +43,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'remove') {
     $key = $_POST['key'];
     if (isset($_SESSION['cart'][$key])) {
-        $item = $_SESSION['cart'][$key];
-        // Restore stock
-        $conn->query("UPDATE products SET stock = stock + {$item['quantity']} WHERE product_name='{$item['product']}' AND product_size='{$item['size']}'");
         unset($_SESSION['cart'][$key]);
         echo json_encode(['success' => true]);
     } else {

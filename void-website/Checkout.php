@@ -68,37 +68,59 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
             $cart = $_SESSION['cart'] ?? [];
             $allSuccess = true;
+            $insufficientStock = [];
+            // First, check stock for all items
             foreach ($cart as $item) {
                 $product = $item['product'];
                 $size = $item['size'];
                 $qty = (int)$item['quantity'];
-                // Decrease stock
-                $stmt = $order_conn->prepare('UPDATE products SET stock = stock - ? WHERE product_name = ? AND product_size = ? AND stock >= ?');
-                $stmt->bind_param('issi', $qty, $product, $size, $qty);
+                $stmt = $order_conn->prepare('SELECT stock FROM products WHERE product_name = ? AND product_size = ?');
+                $stmt->bind_param('ss', $product, $size);
                 $stmt->execute();
-                if ($stmt->affected_rows === 0) {
-                    $allSuccess = false;
+                $stmt->bind_result($stock);
+                $stmt->fetch();
+                $stmt->close();
+                if ($stock === null || $stock < $qty) {
+                    $insufficientStock[] = $product . ' (' . $size . ')';
                 }
-                $stmt->close();
-                // Insert order
-                $order_ref = uniqid('ORD');
-                $unit_price = 350;
-                if ($product === 'Philemon' || $product === 'Evoker') $unit_price = 400;
-                if ($product === 'Bubbles') $unit_price = 300;
-                $stmt = $order_conn->prepare('INSERT INTO orders (order_ref, customer_id, product_name, product_size, quantity, unit_price, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())');
-                $stmt->bind_param('sissid', $order_ref, $customer_id, $product, $size, $qty, $unit_price);
-                $stmt->execute();
-                $stmt->close();
+            }
+            if (count($insufficientStock) > 0) {
+                $formError = 'Order failed: insufficient stock for: ' . implode(', ', $insufficientStock) . '.';
+                $allSuccess = false;
+            } else {
+                // All items have enough stock, proceed to place order and decrease stock
+                foreach ($cart as $item) {
+                    $product = $item['product'];
+                    $size = $item['size'];
+                    $qty = (int)$item['quantity'];
+                    // Decrease stock
+                    $stmt = $order_conn->prepare('UPDATE products SET stock = stock - ? WHERE product_name = ? AND product_size = ? AND stock >= ?');
+                    $stmt->bind_param('issi', $qty, $product, $size, $qty);
+                    $stmt->execute();
+                    if ($stmt->affected_rows === 0) {
+                        $allSuccess = false;
+                    }
+                    $stmt->close();
+                    // Insert order
+                    $order_ref = uniqid('ORD');
+                    $unit_price = 350;
+                    if ($product === 'Philemon' || $product === 'Evoker') $unit_price = 400;
+                    if ($product === 'Bubbles') $unit_price = 300;
+                    $stmt = $order_conn->prepare('INSERT INTO orders (order_ref, customer_id, product_name, product_size, quantity, unit_price, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())');
+                    $stmt->bind_param('sissid', $order_ref, $customer_id, $product, $size, $qty, $unit_price);
+                    $stmt->execute();
+                    $stmt->close();
+                }
             }
             $order_conn->close();
-            if ($allSuccess) {
+            if ($allSuccess && count($insufficientStock) === 0) {
                 // Clear cart
                 $_SESSION['cart'] = [];
                 $orderSuccess = true;
                 header('Location: Profile.php?order=success');
                 exit();
-            } else {
-                $formError = 'Order failed: insufficient stock for one or more items.';
+            } else if (count($insufficientStock) === 0) {
+                $formError = 'Order failed: unknown error.';
             }
         }
     }

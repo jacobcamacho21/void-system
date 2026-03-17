@@ -702,15 +702,14 @@ window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TA
                         <?php foreach ($orderSummaries as $orderSummary): ?>
                             <?php
                                 $subtotal = (float) $orderSummary['subtotal'];
-                                $tax = $subtotal * 0.10;
-                                $total = $subtotal + $tax;
+                                $total = $subtotal;
                                 $detailsPayload = [
                                     'order_id' => (int) $orderSummary['id'],
                                     'customer_name' => $orderSummary['customer_name'],
                                     'created_at' => $orderSummary['created_at'],
                                     'items' => $orderSummary['items'],
                                     'subtotal' => round($subtotal, 2),
-                                    'tax' => round($tax, 2),
+                                    'tax' => 0.00,
                                     'total' => round($total, 2),
                                     'total_qty' => (int) $orderSummary['total_qty']
                                 ];
@@ -796,10 +795,7 @@ window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TA
                             <span>Subtotal</span>
                             <strong id="summarySubtotal">₱0.00</strong>
                         </div>
-                        <div class="orders-payment-row muted">
-                            <span>Estimated tax (10%)</span>
-                            <strong id="summaryTax">₱0.00</strong>
-                        </div>
+                        <!-- Tax removed -->
                         <div class="orders-payment-row total">
                             <span>Total</span>
                             <strong id="summaryTotal">₱0.00</strong>
@@ -904,7 +900,7 @@ window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TA
                         <span>Subtotal</span>
                         <strong id="detailsSubtotal">₱0.00</strong>
                     </div>
-                    <div class="orders-payment-row muted">
+                    <div class="orders-payment-row muted" style="display:none;">
                         <span>Estimated tax (10%)</span>
                         <strong id="detailsTax">₱0.00</strong>
                     </div>
