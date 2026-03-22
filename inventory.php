@@ -1,5 +1,5 @@
 <?php
-session_start();
+session_name('admin_session'); session_start();
 
 if (!isset($_SESSION['username'])) {
     header('Location: /void-system/login/login.php');

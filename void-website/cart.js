@@ -37,9 +37,12 @@ document.addEventListener('DOMContentLoaded', function() {
                         if (item.product === 'Bubbles') price = 300;
                         let subtotal = price * item.quantity;
                         total += subtotal;
+                        // Try image with spaces, fallback to no spaces if not found
+                        const imgWithSpaces = `${assetPrefix}${item.product}.png`;
+                        const imgNoSpaces = `${assetPrefix}${item.product.replace(/\s+/g, '')}.png`;
                         cartContent.innerHTML += `
                         <div class="cart-box">
-                            <img src="${assetPrefix}${item.product}.png" class="cart-img">
+                            <img src="${imgWithSpaces}" class="cart-img" onerror="this.onerror=null;this.src='${imgNoSpaces}';">
                             <div class="cart-detail">
                                 <h2 class="cart-product-title">${item.product} (${item.size})</h2>
                                 <span class="cart-price">₱${price}.00</span>

@@ -1,6 +1,6 @@
 <?php
 
-session_start();
+session_name('admin_session'); session_start();
 
 $errors=[
     'login' => $_SESSION['login_error'] ?? '',

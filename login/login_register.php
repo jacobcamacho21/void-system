@@ -1,6 +1,6 @@
 <?php
 
-session_start();
+session_name('admin_session'); session_start();
 require_once '../config/config.php';
 
 if (isset($_POST['register'])) {

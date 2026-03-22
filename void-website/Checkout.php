@@ -1,6 +1,6 @@
 <?php
-session_start();
-require_once '../config/config.php';
+session_name('ecommerce_session'); session_start();
+require_once __DIR__ . '/config_customers.php';
 if (!isset($_SESSION['customer_username'])) {
     header('Location: Login.php');
     exit();
@@ -8,7 +8,7 @@ if (!isset($_SESSION['customer_username'])) {
 $username = $_SESSION['customer_username'];
 // Get customer id
 $customer_id = null;
-$stmt = $conn->prepare('SELECT id FROM customers WHERE username = ? LIMIT 1');
+$stmt = $conn->prepare('SELECT id FROM customer_acc WHERE username = ? LIMIT 1');
 $stmt->bind_param('s', $username);
 $stmt->execute();
 $stmt->bind_result($customer_id);
@@ -74,8 +74,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $product = $item['product'];
                 $size = $item['size'];
                 $qty = (int)$item['quantity'];
-                $stmt = $order_conn->prepare('SELECT stock FROM products WHERE product_name = ? AND product_size = ?');
-                $stmt->bind_param('ss', $product, $size);
+                $normProduct = strtolower(str_replace(' ', '', $product));
+                $stmt = $order_conn->prepare('SELECT stock FROM products WHERE REPLACE(LOWER(product_name), " ", "") = ? AND product_size = ?');
+                $stmt->bind_param('ss', $normProduct, $size);
                 $stmt->execute();
                 $stmt->bind_result($stock);
                 $stmt->fetch();
@@ -89,27 +90,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $allSuccess = false;
             } else {
                 // All items have enough stock, proceed to place order and decrease stock
+                $order_ref = uniqid('ORD');
                 foreach ($cart as $item) {
                     $product = $item['product'];
                     $size = $item['size'];
                     $qty = (int)$item['quantity'];
+                    $normProduct = strtolower(str_replace(' ', '', $product));
                     // Decrease stock
-                    $stmt = $order_conn->prepare('UPDATE products SET stock = stock - ? WHERE product_name = ? AND product_size = ? AND stock >= ?');
-                    $stmt->bind_param('issi', $qty, $product, $size, $qty);
+                    $stmt = $order_conn->prepare('UPDATE products SET stock = stock - ? WHERE REPLACE(LOWER(product_name), " ", "") = ? AND product_size = ? AND stock >= ?');
+                    $stmt->bind_param('issi', $qty, $normProduct, $size, $qty);
                     $stmt->execute();
                     if ($stmt->affected_rows === 0) {
                         $allSuccess = false;
                     }
                     $stmt->close();
-                    // Insert order
-                    $order_ref = uniqid('ORD');
-                    $unit_price = 350;
-                    if ($product === 'Philemon' || $product === 'Evoker') $unit_price = 400;
-                    if ($product === 'Bubbles') $unit_price = 300;
-                    $stmt = $order_conn->prepare('INSERT INTO orders (order_ref, customer_id, product_name, product_size, quantity, unit_price, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())');
-                    $stmt->bind_param('sissid', $order_ref, $customer_id, $product, $size, $qty, $unit_price);
-                    $stmt->execute();
-                    $stmt->close();
+                    // Get product_id and unit_price
+                    $prod_stmt = $order_conn->prepare('SELECT product_id, unit_price, product_name FROM products WHERE REPLACE(LOWER(product_name), " ", "") = ? AND product_size = ? LIMIT 1');
+                    $prod_stmt->bind_param('ss', $normProduct, $size);
+                    $prod_stmt->execute();
+                    $prod_stmt->bind_result($product_id, $unit_price, $dbProductName);
+                    $prod_stmt->fetch();
+                    $prod_stmt->close();
+                    if (!$product_id) $product_id = null;
+                    if (!$unit_price) {
+                        // fallback logic for price
+                        $unit_price = 350;
+                        if ($product === 'Philemon' || $product === 'Evoker') $unit_price = 400;
+                        if ($product === 'Bubbles') $unit_price = 300;
+                    }
+                    $finalProductName = $dbProductName ?: $product;
+                    // Ensure display_name is set from checkout form name
+                    $display_name = $name;
+                    // Insert directly into orders table (one row per item)
+                    $item_stmt = $order_conn->prepare('INSERT INTO orders (customer_id, order_ref, product_id, product_name, product_size, quantity, unit_price, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())');
+                    $item_stmt->bind_param('isissid', $customer_id, $order_ref, $product_id, $finalProductName, $size, $qty, $unit_price);
+                    $item_stmt->execute();
+                    $item_stmt->close();
                 }
             }
             $order_conn->close();
@@ -286,9 +302,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($name === 'Bubbles') $price = 300;
                 $subtotal = $price * $qty;
                 $total += $subtotal;
-                $img = $name . '.png';
+                $imgWithSpaces = $name . '.png';
+                $imgNoSpaces = str_replace(' ', '', $name) . '.png';
                 echo '<li class="cart-summary-item">';
-                echo '<img src="' . htmlspecialchars($img) . '" class="cart-summary-img" alt="' . $name . '">';
+                echo '<img src="' . htmlspecialchars($imgWithSpaces) . '" class="cart-summary-img" alt="' . $name . '" onerror="this.onerror=null;this.src=\'' . htmlspecialchars($imgNoSpaces) . '\';">';
                 echo '<div class="cart-summary-details">';
                 echo '<div class="cart-summary-name">' . $name . '</div>';
                 echo '<div class="cart-summary-size">Size: ' . $size . '</div>';

@@ -1,75 +1,85 @@
 <?php
-session_start();
+session_name('admin_session'); session_start();
 
 if (!isset($_SESSION['username'])) {
     header('Location: /void-system/login/login.php');
     exit();
 }
 
-include 'config/dbInventory.php';
+include 'void-website/config_customers.php';
 
 $role = strtolower(trim((string) ($_SESSION['role'] ?? '')));
 $isAdmin = ($role === 'admin');
 
-$conn->query("CREATE TABLE IF NOT EXISTS customers (
-    customer_id INT AUTO_INCREMENT PRIMARY KEY,
-    customer_name VARCHAR(255) NOT NULL,
-    address VARCHAR(255) NOT NULL,
-    contact_number VARCHAR(30) NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-)");
+
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
-
     if (!$isAdmin && in_array($action, ['add', 'edit', 'delete'], true)) {
         header('Location: customer.php');
         exit();
     } elseif ($action === 'add') {
         $name = trim($_POST['name'] ?? '');
-        $address = trim($_POST['address'] ?? '');
         $contactNumber = trim($_POST['contact_number'] ?? '');
-
-        if ($name !== '' && $address !== '' && $contactNumber !== '' && preg_match('/^[0-9+\-\s()]{7,20}$/', $contactNumber)) {
-            $stmt = $conn->prepare("INSERT INTO customers (customer_name, address, contact_number) VALUES (?, ?, ?)");
+        $address = trim($_POST['address'] ?? '');
+        if ($name !== '' && $contactNumber !== '' && preg_match('/^[0-9+\-\s()]{7,20}$/', $contactNumber)) {
+            $stmt = $conn->prepare("INSERT INTO customer_acc (username, password, email) VALUES (?, '', '')");
             if ($stmt) {
-                $stmt->bind_param("sss", $name, $address, $contactNumber);
+                $stmt->bind_param("s", $name);
                 $stmt->execute();
+                $customerId = $stmt->insert_id;
                 $stmt->close();
+                // Insert address
+                $stmt2 = $conn->prepare("INSERT INTO address (customer_id, recipient_name, phone, street, city, province, postal_code, country) VALUES (?, ?, ?, ?, '', '', '', '')");
+                if ($stmt2) {
+                    $stmt2->bind_param("isss", $customerId, $name, $contactNumber, $address);
+                    $stmt2->execute();
+                    $stmt2->close();
+                }
             }
         }
     } elseif ($action === 'edit') {
         $customerId = filter_input(INPUT_POST, 'customer_id', FILTER_VALIDATE_INT);
         $name = trim($_POST['name'] ?? '');
-        $address = trim($_POST['address'] ?? '');
         $contactNumber = trim($_POST['contact_number'] ?? '');
-
-        if ($customerId !== false && $customerId > 0 && $name !== '' && $address !== '' && $contactNumber !== '' && preg_match('/^[0-9+\-\s()]{7,20}$/', $contactNumber)) {
-            $stmt = $conn->prepare("UPDATE customers SET customer_name = ?, address = ?, contact_number = ? WHERE customer_id = ?");
+        $address = trim($_POST['address'] ?? '');
+        if ($customerId !== false && $customerId > 0 && $name !== '' && $contactNumber !== '' && preg_match('/^[0-9+\-\s()]{7,20}$/', $contactNumber)) {
+            $stmt = $conn->prepare("UPDATE customer_acc SET username = ? WHERE id = ?");
             if ($stmt) {
-                $stmt->bind_param("sssi", $name, $address, $contactNumber, $customerId);
+                $stmt->bind_param("si", $name, $customerId);
                 $stmt->execute();
                 $stmt->close();
+            }
+            // Update address (only latest)
+            $stmt2 = $conn->prepare("UPDATE address SET recipient_name = ?, phone = ?, street = ? WHERE customer_id = ? ORDER BY id DESC LIMIT 1");
+            if ($stmt2) {
+                $stmt2->bind_param("sssi", $name, $contactNumber, $address, $customerId);
+                $stmt2->execute();
+                $stmt2->close();
             }
         }
     } elseif ($action === 'delete') {
         $customerId = filter_input(INPUT_POST, 'customer_id', FILTER_VALIDATE_INT);
-
         if ($customerId !== false && $customerId > 0) {
-            $stmt = $conn->prepare("DELETE FROM customers WHERE customer_id = ?");
+            $stmt = $conn->prepare("DELETE FROM customer_acc WHERE id = ?");
             if ($stmt) {
                 $stmt->bind_param("i", $customerId);
                 $stmt->execute();
                 $stmt->close();
             }
+            $stmt2 = $conn->prepare("DELETE FROM address WHERE customer_id = ?");
+            if ($stmt2) {
+                $stmt2->bind_param("i", $customerId);
+                $stmt2->execute();
+                $stmt2->close();
+            }
         }
     }
-
     header('Location: customer.php');
     exit();
 }
 
-$customers = $conn->query("SELECT customer_id AS id, customer_name AS name, address, contact_number, created_at FROM customers ORDER BY customer_id DESC");
+$customers = $conn->query("SELECT ca.id, ca.username AS name, a.street AS address, a.phone AS contact_number, ca.created_at FROM customer_acc ca LEFT JOIN address a ON ca.id = a.customer_id ORDER BY ca.id DESC");
 ?>
 <!DOCTYPE html>
 <html lang="en">

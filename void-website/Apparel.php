@@ -8,7 +8,7 @@
     <link rel="icon" type="image/png" href="Void_Logo_W.png">
 </head>
 <body>
-    <?php session_start(); ?>
+    <?php session_name('ecommerce_session'); session_start(); ?>
     <div class="topbar">
         <div class="logo">
             <a href="Index.php" class="logo-link">

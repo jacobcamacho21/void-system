@@ -1,6 +1,6 @@
 
 <?php
-session_start();
+session_name('admin_session'); session_start();
 
 if (!isset($_SESSION['username'])) {
     header('Location: /void-system/login/login.php');
@@ -52,6 +52,8 @@ if (!in_array($selectedDays, $allowedRanges, true)) {
 }
 $intervalDays = $selectedDays - 1;
 
+
+// Calculate revenue from orders table only
 $revenueResult = $conn->query("SELECT COALESCE(SUM(quantity * unit_price), 0) AS revenue FROM orders");
 if ($revenueResult && $row = $revenueResult->fetch_assoc()) {
     $dashboardMetrics['revenue'] = (float) ($row['revenue'] ?? 0);
@@ -59,13 +61,8 @@ if ($revenueResult && $row = $revenueResult->fetch_assoc()) {
 
 
 
-// Detect correct primary key column for orders table
-$orderPkCol = 'id';
-$checkOrderId = $conn->query("SHOW COLUMNS FROM orders LIKE 'order_id'");
-if ($checkOrderId && $checkOrderId->num_rows > 0) {
-    $orderPkCol = 'order_id';
-}
-$ordersResult = $conn->query("SELECT COUNT(DISTINCT $orderPkCol) AS total_orders FROM orders");
+// Count total orders (each row is an order)
+$ordersResult = $conn->query("SELECT COUNT(*) AS total_orders FROM orders");
 if ($ordersResult && $row = $ordersResult->fetch_assoc()) {
     $dashboardMetrics['orders'] = (int) ($row['total_orders'] ?? 0);
 }
@@ -87,7 +84,9 @@ if ($checkOrderId && $checkOrderId->num_rows > 0) {
     $orderPkCol = 'order_id';
 }
 // Query for both revenue and order count per day
-$trendQuery = "SELECT DATE(created_at) AS day_key, COALESCE(SUM(quantity * unit_price), 0) AS day_total, COUNT(DISTINCT $orderPkCol) AS order_count
+
+// Calculate daily revenue and order count from orders table only
+$trendQuery = "SELECT DATE(created_at) AS day_key, COALESCE(SUM(quantity * unit_price), 0) AS day_total, COUNT(*) AS order_count
                FROM orders
                WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL {$intervalDays} DAY)
                GROUP BY DATE(created_at)";

@@ -1,5 +1,5 @@
 <?php
-session_start();
+session_name('admin_session'); session_start();
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Location: /void-system/dashboard.php');

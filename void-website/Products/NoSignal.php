@@ -1,8 +1,7 @@
 <?php
 include_once '../../config/dbInventory.php';
-$productName = 'NoSignal';
-$stmt = $conn->prepare('SELECT product_size, stock FROM products WHERE product_name=?');
-$stmt->bind_param('s', $productName);
+// Support both 'NoSignal' and 'No Signal' in DB
+$stmt = $conn->prepare("SELECT product_size, stock FROM products WHERE REPLACE(LOWER(product_name), ' ', '') = 'nosignal'");
 $stmt->execute();
 $result = $stmt->get_result();
 $stock = [];

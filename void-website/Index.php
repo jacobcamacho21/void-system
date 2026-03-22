@@ -25,6 +25,7 @@
             <a href="Search.php"><img src="Icons/Search.png" alt="Search"></a>
             <a href="#" id="cart-btn" ><img src="Icons/Cart.png"  alt="Cart"></a>
                 <?php
+                session_name('ecommerce_session');
                 session_start();
                 if (isset($_SESSION['customer_username'])) {
                     echo '<a href="Profile.php"><img src="Icons/User.png" alt="Profile"></a>';

@@ -1,6 +1,6 @@
 <?php
-session_start();
-require_once '../config/config.php';
+session_name('ecommerce_session'); session_start();
+require_once __DIR__ . '/config_customers.php';
 
 if (isset($_POST['register'])) {
     $username = trim($_POST['username'] ?? '');
@@ -14,8 +14,8 @@ if (isset($_POST['register'])) {
         exit();
     }
 
-    $checkUsername = $conn->prepare("SELECT 1 FROM customers WHERE username = ? LIMIT 1");
-    $checkEmail = $conn->prepare("SELECT 1 FROM customers WHERE email = ? LIMIT 1");
+    $checkUsername = $conn->prepare("SELECT 1 FROM customer_acc WHERE username = ? LIMIT 1");
+    $checkEmail = $conn->prepare("SELECT 1 FROM customer_acc WHERE email = ? LIMIT 1");
     if ($checkUsername) {
         $checkUsername->bind_param("s", $username);
         $checkUsername->execute();
@@ -32,22 +32,13 @@ if (isset($_POST['register'])) {
         $_SESSION['active_form'] = 'register';
     } else {
         $password = password_hash($passwordInput, PASSWORD_DEFAULT);
-        $insertUser = $conn->prepare("INSERT INTO customers (username, password, email) VALUES (?, ?, ?)");
+        $insertUser = $conn->prepare("INSERT INTO customer_acc (username, password, email) VALUES (?, ?, ?)");
         if ($insertUser) {
             $insertUser->bind_param("sss", $username, $password, $email);
             $insertUser->execute();
             $insertUser->close();
 
-            // Also add to void-system customers table (void_inventory DB)
-            require_once '../config/dbInventory.php';
-            if ($conn) {
-                $stmt2 = $conn->prepare("INSERT INTO customers (customer_name, address, contact_number) VALUES (?, '', '')");
-                if ($stmt2) {
-                    $stmt2->bind_param("s", $username);
-                    $stmt2->execute();
-                    $stmt2->close();
-                }
-            }
+            // Registration now only inserts into customers_db.customer_acc
         } else {
             $_SESSION['register_error'] = "Registration failed. Please try again.";
             $_SESSION['active_form'] = 'register';
@@ -69,7 +60,7 @@ if (isset($_POST['login'])) {
     $username = trim($_POST['username'] ?? '');
     $password = $_POST['password'] ?? '';
 
-    $stmt = $conn->prepare("SELECT username, password FROM customers WHERE username = ? LIMIT 1");
+    $stmt = $conn->prepare("SELECT username, password FROM customer_acc WHERE username = ? LIMIT 1");
     if ($stmt) {
         $stmt->bind_param("s", $username);
         $stmt->execute();

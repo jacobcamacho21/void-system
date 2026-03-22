@@ -1,17 +1,17 @@
 <?php
-session_start();
+session_name('ecommerce_session'); session_start();
 if (!isset($_SESSION['customer_username'])) {
     header('Location: Login.php');
     exit();
 }
-require_once '../config/config.php'; // Only connects to customers_db, not void-system users
+require_once __DIR__ . '/config_customers.php'; // Connects to customers_db for ecommerce site
 // Get customer info
 $username = $_SESSION['customer_username'];
 $display_name = $username;
 $email = '';
 $customer_id = null;
 
-$stmt = $conn->prepare("SELECT id, email, username FROM customers WHERE username = ? LIMIT 1");
+$stmt = $conn->prepare("SELECT id, email, username FROM customer_acc WHERE username = ? LIMIT 1");
 if ($stmt) {
     $stmt->bind_param("s", $username);
     $stmt->execute();
@@ -29,7 +29,7 @@ $nameError = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_name'])) {
     $newName = trim($_POST['new_name'] ?? '');
     if ($newName && $customer_id) {
-        $stmt = $conn->prepare("UPDATE customers SET username=? WHERE id=?");
+        $stmt = $conn->prepare("UPDATE customer_acc SET username=? WHERE id=?");
         if ($stmt) {
             $stmt->bind_param("si", $newName, $customer_id);
             $stmt->execute();
@@ -61,20 +61,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt->execute();
                 $stmt->close();
             }
-            // Also update void-system customers table with address, contact number, and real name
-            require_once '../config/dbInventory.php';
-            if (isset($conn)) {
-                $inv_conn = $conn; // dbInventory.php sets $conn, so use $inv_conn
-                $full_address = $street . ', ' . $city . ', ' . $province . ' ' . $postal . ', ' . $country;
-                $stmt2 = $inv_conn->prepare("UPDATE customers SET address=?, contact_number=?, customer_name=? WHERE customer_name=?");
-                if ($stmt2) {
-                    $stmt2->bind_param("ssss", $full_address, $phone, $recipient, $username);
-                    $stmt2->execute();
-                    $stmt2->close();
-                }
-                unset($inv_conn); // clean up
-                require '../config/config.php'; // restore $conn to customers_db
-            }
+            // Now only updates the address table in customers_db
         } else {
             $addressError = 'All fields are required.';
         }
@@ -130,20 +117,35 @@ $orders = [];
 if ($customer_id) {
     $order_conn = new mysqli('localhost', 'root', '', 'void_inventory');
     if (!$order_conn->connect_error) {
-        $stmt = $order_conn->prepare("SELECT order_id, order_ref, product_name, product_size, quantity, unit_price, created_at FROM orders WHERE customer_id = ? ORDER BY created_at DESC LIMIT 20");
+        // Fetch all orders for this customer, grouped by order_ref and created_at
+        $stmt = $order_conn->prepare("SELECT order_ref, created_at FROM orders WHERE customer_id = ? GROUP BY order_ref, created_at ORDER BY created_at DESC LIMIT 20");
         if ($stmt) {
             $stmt->bind_param("i", $customer_id);
             $stmt->execute();
-            $stmt->bind_result($oid, $oref, $pname, $psize, $qty, $uprice, $created);
+            $stmt->store_result();
+            $stmt->bind_result($oref, $created);
             while ($stmt->fetch()) {
+                // Fetch all items for this order_ref
+                $items = [];
+                $item_stmt = $order_conn->prepare("SELECT product_name, product_size, quantity, unit_price FROM orders WHERE customer_id = ? AND order_ref = ? AND created_at = ?");
+                if ($item_stmt) {
+                    $item_stmt->bind_param("iss", $customer_id, $oref, $created);
+                    $item_stmt->execute();
+                    $item_stmt->bind_result($pname, $psize, $qty, $uprice);
+                    while ($item_stmt->fetch()) {
+                        $items[] = [
+                            'product_name' => $pname,
+                            'product_size' => $psize,
+                            'quantity' => $qty,
+                            'unit_price' => $uprice
+                        ];
+                    }
+                    $item_stmt->close();
+                }
                 $orders[] = [
-                    'order_id' => $oid,
                     'order_ref' => $oref,
-                    'product_name' => $pname,
-                    'product_size' => $psize,
-                    'quantity' => $qty,
-                    'unit_price' => $uprice,
-                    'created_at' => $created
+                    'created_at' => $created,
+                    'items' => $items
                 ];
             }
             $stmt->close();
@@ -229,10 +231,10 @@ if ($customer_id) {
                 <?php else: ?>
                     <?php foreach ($addresses as $addr): ?>
                         <div style="margin:18px 0;padding:16px;border-radius:6px;background:#fafafa;border:1px solid #eee;">
-                            <b><?= htmlspecialchars($addr['recipient_name']) ?></b> <span style="color:#888;">(<?= htmlspecialchars($addr['phone']) ?>)</span><br>
-                            <?= htmlspecialchars($addr['street']) ?>, <?= htmlspecialchars($addr['city']) ?>, <?= htmlspecialchars($addr['province']) ?><br>
-                            <?= htmlspecialchars($addr['postal_code']) ?>, <?= htmlspecialchars($addr['country']) ?>
-                            <a href="#" class="edit-address-btn" data-id="<?= $addr['id'] ?>" data-recipient="<?= htmlspecialchars($addr['recipient_name']) ?>" data-phone="<?= htmlspecialchars($addr['phone']) ?>" data-street="<?= htmlspecialchars($addr['street']) ?>" data-city="<?= htmlspecialchars($addr['city']) ?>" data-province="<?= htmlspecialchars($addr['province']) ?>" data-postal="<?= htmlspecialchars($addr['postal_code']) ?>" data-country="<?= htmlspecialchars($addr['country']) ?>" style="color:#1a73e8;margin-left:8px;font-size:14px;">Edit</a>
+                            <b><?= htmlspecialchars($addr['recipient_name'] ?? '-') ?></b> <span style="color:#888;">(<?= htmlspecialchars($addr['phone'] ?? '-') ?>)</span><br>
+                            <?= htmlspecialchars($addr['street'] ?? '-') ?>, <?= htmlspecialchars($addr['city'] ?? '-') ?>, <?= htmlspecialchars($addr['province'] ?? '-') ?><br>
+                            <?= htmlspecialchars($addr['postal_code'] ?? '-') ?>, <?= htmlspecialchars($addr['country'] ?? '-') ?>
+                            <a href="#" class="edit-address-btn" data-id="<?= $addr['id'] ?? '' ?>" data-recipient="<?= htmlspecialchars($addr['recipient_name'] ?? '-') ?>" data-phone="<?= htmlspecialchars($addr['phone'] ?? '-') ?>" data-street="<?= htmlspecialchars($addr['street'] ?? '-') ?>" data-city="<?= htmlspecialchars($addr['city'] ?? '-') ?>" data-province="<?= htmlspecialchars($addr['province'] ?? '-') ?>" data-postal="<?= htmlspecialchars($addr['postal_code'] ?? '-') ?>" data-country="<?= htmlspecialchars($addr['country'] ?? '-') ?>" style="color:#1a73e8;margin-left:8px;font-size:14px;">Edit</a>
                         </div>
                     <?php endforeach; ?>
                 <?php endif; ?>
@@ -278,18 +280,32 @@ if ($customer_id) {
                         </thead>
                         <tbody>
                             <?php foreach ($orders as $order): ?>
-                            <tr>
-                                <td style="padding:7px 6px; color:#222; font-size:14px;">#<?= htmlspecialchars($order['order_id']) ?></td>
-                                <td style="padding:7px 6px; color:#222; font-size:14px;">
-                                    <?= htmlspecialchars($order['product_name']) ?>
-                                    <?php if ($order['product_size']): ?>
-                                        <span style="color:#888; font-size:13px;">(<?= htmlspecialchars($order['product_size']) ?>)</span>
-                                    <?php endif; ?>
-                                </td>
-                                <td style="padding:7px 6px; color:#222; font-size:14px;">x<?= htmlspecialchars($order['quantity']) ?></td>
-                                <td style="padding:7px 6px; color:#222; font-size:14px;">₱<?= number_format($order['unit_price'],2) ?></td>
-                                <td style="padding:7px 6px; color:#888; font-size:13px;\"><?= htmlspecialchars($order['created_at']) ?></td>
-                            </tr>
+                                <?php if (count($order['items']) === 0): ?>
+                                    <tr>
+                                        <td style="padding:7px 6px; color:#222; font-size:14px;">#<?= htmlspecialchars($order['order_ref'] ?? '-') ?></td>
+                                        <td colspan="3" style="padding:7px 6px; color:#888; font-size:14px;">No items</td>
+                                        <td style="padding:7px 6px; color:#888; font-size:13px;\"><?= htmlspecialchars($order['created_at'] ?? '-') ?></td>
+                                    </tr>
+                                <?php else: ?>
+                                    <?php foreach ($order['items'] as $idx => $item): ?>
+                                        <tr>
+                                            <?php if ($idx === 0): ?>
+                                                <td style="padding:7px 6px; color:#222; font-size:14px;" rowspan="<?= count($order['items']) ?>">#<?= htmlspecialchars($order['order_ref'] ?? '-') ?></td>
+                                            <?php endif; ?>
+                                            <td style="padding:7px 6px; color:#222; font-size:14px;">
+                                                <?= htmlspecialchars($item['product_name']) ?>
+                                                <?php if ($item['product_size']): ?>
+                                                    <span style="color:#888; font-size:13px;">(<?= htmlspecialchars($item['product_size']) ?>)</span>
+                                                <?php endif; ?>
+                                            </td>
+                                            <td style="padding:7px 6px; color:#222; font-size:14px;">x<?= htmlspecialchars($item['quantity']) ?></td>
+                                            <td style="padding:7px 6px; color:#222; font-size:14px;">₱<?= number_format((float)($item['unit_price'] ?? 0),2) ?></td>
+                                            <?php if ($idx === 0): ?>
+                                                <td style="padding:7px 6px; color:#888; font-size:13px;\" rowspan="<?= count($order['items']) ?>"><?= htmlspecialchars($order['created_at'] ?? '-') ?></td>
+                                            <?php endif; ?>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                <?php endif; ?>
                             <?php endforeach; ?>
                         </tbody>
                     </table>

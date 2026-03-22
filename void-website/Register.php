@@ -1,5 +1,5 @@
 <?php
-session_start();
+session_name('ecommerce_session'); session_start();
 $registerError = $_SESSION['register_error'] ?? '';
 $activeForm = $_SESSION['active_form'] ?? 'register';
 unset($_SESSION['register_error']);

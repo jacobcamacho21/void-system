@@ -1,8 +1,7 @@
 <?php
 include_once '../../config/dbInventory.php';
-$productName = 'Ghost Mode';
-$stmt = $conn->prepare('SELECT product_size, stock FROM products WHERE product_name=?');
-$stmt->bind_param('s', $productName);
+// Support both 'GhostMode' and 'Ghost Mode' in DB
+$stmt = $conn->prepare("SELECT product_size, stock FROM products WHERE REPLACE(LOWER(product_name), ' ', '') = 'ghostmode'");
 $stmt->execute();
 $result = $stmt->get_result();
 $stock = [];

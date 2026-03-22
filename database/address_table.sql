@@ -9,5 +9,5 @@ CREATE TABLE IF NOT EXISTS address (
     postal_code VARCHAR(20) NOT NULL,
     country VARCHAR(100) NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
+        FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
 );

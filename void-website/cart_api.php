@@ -1,5 +1,5 @@
 <?php
-session_start();
+session_name('ecommerce_session'); session_start();
 include_once '../config/dbInventory.php';
 
 // Initialize cart if not set
@@ -15,8 +15,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $key = $product . '_' . $size;
     // Check stock in DB before adding to cart
     include_once '../config/dbInventory.php';
-    $stmt = $conn->prepare('SELECT stock FROM products WHERE product_name=? AND product_size=?');
-    $stmt->bind_param('ss', $product, $size);
+    // Normalize product name for DB query (ignore spaces and case)
+    $stmt = $conn->prepare('SELECT stock FROM products WHERE REPLACE(LOWER(product_name), " ", "") = ? AND product_size=?');
+    $normProduct = strtolower(str_replace(' ', '', $product));
+    $stmt->bind_param('ss', $normProduct, $size);
     $stmt->execute();
     $result = $stmt->get_result();
     $row = $result->fetch_assoc();
