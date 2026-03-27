@@ -7,16 +7,16 @@ if (!isset($_SESSION['username'])) {
     exit();
 }
 
+// Determine user role
+$role = strtolower(trim((string) ($_SESSION['role'] ?? '')));
+$isAdmin = ($role === 'admin');
+
 include 'config/dbInventory.php';
 
-$conn->query("CREATE TABLE IF NOT EXISTS customers (
-    customer_id INT AUTO_INCREMENT PRIMARY KEY,
-    customer_name VARCHAR(255) NOT NULL,
-    address VARCHAR(255) NOT NULL,
-    contact_number VARCHAR(30) NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-)");
 
+
+
+// Ensure normalized tables exist
 $conn->query("CREATE TABLE IF NOT EXISTS products (
     product_id INT AUTO_INCREMENT PRIMARY KEY,
     product_name VARCHAR(255) NOT NULL,
@@ -25,24 +25,31 @@ $conn->query("CREATE TABLE IF NOT EXISTS products (
     stock INT NOT NULL,
     unit_price DECIMAL(10,2) NOT NULL DEFAULT 0.00
 )");
-
 $conn->query("CREATE TABLE IF NOT EXISTS orders (
     id INT AUTO_INCREMENT PRIMARY KEY,
+    order_ref VARCHAR(64) NOT NULL,
     customer_id INT NULL,
-    customer_name VARCHAR(255) NOT NULL,
+    total_amount DECIMAL(10,2) DEFAULT 0.00,
+    status VARCHAR(32) DEFAULT 'pending',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)");
+$conn->query("CREATE TABLE IF NOT EXISTS order_items (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    order_ref VARCHAR(64) NOT NULL,
     product_id INT NULL,
     product_name VARCHAR(255) NOT NULL,
-    product_size VARCHAR(50) NULL,
+    product_size VARCHAR(50),
     quantity INT NOT NULL,
-    unit_price DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    unit_price DECIMAL(10,2) NOT NULL DEFAULT 0.00
 )");
 
 $dashboardMetrics = [
     'revenue' => 0.0,
     'orders' => 0,
     'active_products' => 0,
-    'stock_health' => 0.0
+    'stock_health' => 0.0,
+    'orders_today' => 0,
+    'low_stock' => 0
 ];
 
 $allowedRanges = [7, 30, 90];
@@ -53,18 +60,31 @@ if (!in_array($selectedDays, $allowedRanges, true)) {
 $intervalDays = $selectedDays - 1;
 
 
-// Calculate revenue from orders table only
-$revenueResult = $conn->query("SELECT COALESCE(SUM(quantity * unit_price), 0) AS revenue FROM orders");
-if ($revenueResult && $row = $revenueResult->fetch_assoc()) {
-    $dashboardMetrics['revenue'] = (float) ($row['revenue'] ?? 0);
+
+// Calculate revenue from order_items (normalized)
+if ($isAdmin) {
+    $revenueResult = $conn->query("SELECT COALESCE(SUM(quantity * unit_price), 0) AS revenue FROM order_items");
+    if ($revenueResult && $row = $revenueResult->fetch_assoc()) {
+        $dashboardMetrics['revenue'] = (float) ($row['revenue'] ?? 0);
+    }
 }
 
-
-
-// Count total orders (each row is an order)
+// Count total orders (one per order header)
 $ordersResult = $conn->query("SELECT COUNT(*) AS total_orders FROM orders");
 if ($ordersResult && $row = $ordersResult->fetch_assoc()) {
     $dashboardMetrics['orders'] = (int) ($row['total_orders'] ?? 0);
+}
+
+// Count today's orders
+$ordersTodayResult = $conn->query("SELECT COUNT(*) AS orders_today FROM orders WHERE DATE(created_at) = CURDATE()");
+if ($ordersTodayResult && $row = $ordersTodayResult->fetch_assoc()) {
+    $dashboardMetrics['orders_today'] = (int) ($row['orders_today'] ?? 0);
+}
+
+// Count low stock items (stock <= 5)
+$lowStockResult = $conn->query("SELECT COUNT(*) AS low_stock FROM products WHERE stock <= 5");
+if ($lowStockResult && $row = $lowStockResult->fetch_assoc()) {
+    $dashboardMetrics['low_stock'] = (int) ($row['low_stock'] ?? 0);
 }
 
 $productStatsResult = $conn->query("SELECT COUNT(*) AS total_products, SUM(CASE WHEN stock > 0 THEN 1 ELSE 0 END) AS active_products FROM products");
@@ -77,19 +97,20 @@ if ($productStatsResult && $row = $productStatsResult->fetch_assoc()) {
 
 $trendMap = [];
 
-// Detect correct primary key column for orders table
-$orderPkCol = 'id';
-$checkOrderId = $conn->query("SHOW COLUMNS FROM orders LIKE 'order_id'");
-if ($checkOrderId && $checkOrderId->num_rows > 0) {
-    $orderPkCol = 'order_id';
-}
-// Query for both revenue and order count per day
-
-// Calculate daily revenue and order count from orders table only
-$trendQuery = "SELECT DATE(created_at) AS day_key, COALESCE(SUM(quantity * unit_price), 0) AS day_total, COUNT(*) AS order_count
-               FROM orders
-               WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL {$intervalDays} DAY)
-               GROUP BY DATE(created_at)";
+// Calculate daily revenue and order count from normalized tables
+$trendQuery = "SELECT d.day_key,
+    COALESCE(SUM(oi.quantity * oi.unit_price), 0) AS day_total,
+    COUNT(DISTINCT o.order_ref) AS order_count
+FROM (
+    SELECT DATE(created_at) AS day_key
+    FROM orders
+    WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL {$intervalDays} DAY)
+    GROUP BY DATE(created_at)
+    ) d
+LEFT JOIN orders o ON DATE(o.created_at) = d.day_key
+LEFT JOIN order_items oi ON oi.order_ref = o.order_ref
+GROUP BY d.day_key
+ORDER BY d.day_key ASC";
 $trendResult = $conn->query($trendQuery);
 $trendMap = [];
 $orderCountMap = [];
@@ -177,7 +198,7 @@ $topProductsResult = $conn->query("SELECT
         COUNT(*) AS line_count,
         SUM(quantity) AS units_sold,
         COALESCE(SUM(quantity * unit_price), 0) AS product_revenue
-    FROM orders
+    FROM order_items
     GROUP BY product_name
     ORDER BY units_sold DESC
     LIMIT 6");
@@ -413,29 +434,43 @@ if (!$usersDbConn->connect_error) {
             <p>Overview of revenue, orders, product movement, and account activity.</p>
         </div>
 
-        <div class="dashboard-stats-grid">
-            <div class="dashboard-stat-card">
-                <p class="dashboard-stat-label">Total Revenue</p>
-                <p class="dashboard-stat-value">P<?php echo number_format($dashboardMetrics['revenue'], 2); ?></p>
-                <p class="dashboard-stat-note">Total sales value from all recorded orders</p>
-            </div>
-            <div class="dashboard-stat-card">
-                <p class="dashboard-stat-label">Total Orders</p>
-                <p class="dashboard-stat-value"><?php echo number_format($dashboardMetrics['orders']); ?></p>
-                <p class="dashboard-stat-note">Unique order groups processed in the system</p>
-            </div>
-            <div class="dashboard-stat-card">
-                <p class="dashboard-stat-label">Active Products</p>
-                <p class="dashboard-stat-value"><?php echo number_format($dashboardMetrics['active_products']); ?></p>
-                <p class="dashboard-stat-note">Products currently with stock available</p>
-            </div>
-            <div class="dashboard-stat-card">
-                <p class="dashboard-stat-label">Stock Health</p>
-                <p class="dashboard-stat-value"><?php echo number_format($dashboardMetrics['stock_health'], 1); ?>%</p>
-                <p class="dashboard-stat-note">In-stock product ratio across inventory</p>
-            </div>
+        <div class="dashboard-stats-grid" style="<?php echo !$isAdmin ? 'grid-template-columns: repeat(2, 1fr);' : ''; ?>">
+            <?php if ($isAdmin): ?>
+                <div class="dashboard-stat-card">
+                    <p class="dashboard-stat-label">Total Revenue</p>
+                    <p class="dashboard-stat-value">P<?php echo number_format($dashboardMetrics['revenue'], 2); ?></p>
+                    <p class="dashboard-stat-note">Total sales value from all recorded orders</p>
+                </div>
+                <div class="dashboard-stat-card">
+                    <p class="dashboard-stat-label">Total Orders</p>
+                    <p class="dashboard-stat-value"><?php echo number_format($dashboardMetrics['orders']); ?></p>
+                    <p class="dashboard-stat-note">Unique order groups processed in the system</p>
+                </div>
+                <div class="dashboard-stat-card">
+                    <p class="dashboard-stat-label">Active Products</p>
+                    <p class="dashboard-stat-value"><?php echo number_format($dashboardMetrics['active_products']); ?></p>
+                    <p class="dashboard-stat-note">Products currently with stock available</p>
+                </div>
+                <div class="dashboard-stat-card">
+                    <p class="dashboard-stat-label">Stock Health</p>
+                    <p class="dashboard-stat-value"><?php echo number_format($dashboardMetrics['stock_health'], 1); ?>%</p>
+                    <p class="dashboard-stat-note">In-stock product ratio across inventory</p>
+                </div>
+            <?php else: ?>
+                <div class="dashboard-stat-card" style="flex: 1; min-width: 0; width: 100%; max-width: 100%;">
+                    <p class="dashboard-stat-label">Low Stock Items</p>
+                    <p class="dashboard-stat-value"><?php echo number_format($dashboardMetrics['low_stock']); ?></p>
+                    <p class="dashboard-stat-note">Products with stock 5 or less</p>
+                </div>
+                <div class="dashboard-stat-card" style="flex: 1; min-width: 0; width: 100%; max-width: 100%;">
+                    <p class="dashboard-stat-label">Orders Today</p>
+                    <p class="dashboard-stat-value"><?php echo number_format($dashboardMetrics['orders_today']); ?></p>
+                    <p class="dashboard-stat-note">Orders placed today</p>
+                </div>
+            <?php endif; ?>
         </div>
 
+        <?php if ($isAdmin): ?>
         <div class="dashboard-panel">
             <div class="dashboard-panel-header">
                 <div>
@@ -467,6 +502,7 @@ if (!$usersDbConn->connect_error) {
                 </svg>
             </div>
         </div>
+        <?php endif; ?>
 
         <div class="dashboard-panel">
             <div class="dashboard-panel-header">

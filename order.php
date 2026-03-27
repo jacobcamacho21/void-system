@@ -15,39 +15,29 @@ $canCreateOrder = in_array($role, ['admin', 'staff'], true);
 
 
 // Ensure 'orders' table exists (all order data in one table)
+
+// Ensure normalized orders table (header only)
 $conn->query("CREATE TABLE IF NOT EXISTS orders (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     customer_id INT NULL,
-    customer_name VARCHAR(255) NOT NULL,
     order_ref VARCHAR(32) NOT NULL,
-    product_id INT NULL,
-    product_name VARCHAR(255) NOT NULL,
-    product_size VARCHAR(50) NULL,
-    quantity INT NOT NULL,
-    unit_price DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    total_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    status VARCHAR(32) NOT NULL DEFAULT 'Pending',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB");
 
-// Ensure all required columns exist in orders table
-$requiredOrderColumns = [
-    'product_name' => "ALTER TABLE orders ADD COLUMN product_name VARCHAR(255) NOT NULL DEFAULT '' AFTER product_id",
-    'product_size' => "ALTER TABLE orders ADD COLUMN product_size VARCHAR(50) NULL AFTER product_name",
-    'quantity' => "ALTER TABLE orders ADD COLUMN quantity INT NOT NULL DEFAULT 0 AFTER product_size",
-    'unit_price' => "ALTER TABLE orders ADD COLUMN unit_price DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER quantity"
-];
-foreach ($requiredOrderColumns as $col => $alterSql) {
+// Remove legacy item columns if they exist
+$legacyCols = ['product_id', 'product_name', 'product_size', 'quantity', 'unit_price'];
+foreach ($legacyCols as $col) {
     $colCheck = $conn->query("SHOW COLUMNS FROM orders LIKE '" . $col . "'");
-    if (!$colCheck || $colCheck->num_rows === 0) {
-        if (!$conn->query($alterSql)) {
-            error_log("Failed to add column $col: " . $conn->error);
-        }
+    if ($colCheck && $colCheck->num_rows > 0) {
+        $conn->query("ALTER TABLE orders DROP COLUMN $col");
     }
 }
-// Force reconnect to ensure schema is up to date
-$conn->close();
-$conn = new mysqli('localhost', 'root', '', 'void_inventory');
-if ($conn->connect_error) {
-    die('Database connection failed: ' . $conn->connect_error);
+// Ensure total_amount exists
+$colCheck = $conn->query("SHOW COLUMNS FROM orders LIKE 'total_amount'");
+if (!$colCheck || $colCheck->num_rows === 0) {
+    $conn->query("ALTER TABLE orders ADD COLUMN total_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER order_ref");
 }
 
 
@@ -81,46 +71,56 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_order'])) {
     if (!$isAdmin) {
         $errorMessage = 'Only admin can delete orders.';
     } else {
-    $deleteOrderRef = trim((string) ($_POST['delete_order_ref'] ?? ''));
-    $deleteOrderId = filter_input(INPUT_POST, 'delete_order_id', FILTER_VALIDATE_INT);
+        $deleteOrderRef = trim((string) ($_POST['delete_order_ref'] ?? ''));
+        $deleteOrderId = filter_input(INPUT_POST, 'delete_order_id', FILTER_VALIDATE_INT);
 
-    if ($deleteOrderRef === '' && ($deleteOrderId === false || $deleteOrderId <= 0)) {
-        $errorMessage = 'Invalid order selected for deletion.';
-    } else {
-        $isLegacyOrder = strncmp($deleteOrderRef, 'LEGACY-', 7) === 0;
-
-        if ($isLegacyOrder && $deleteOrderId !== false && $deleteOrderId > 0) {
-            $fetchStmt = $conn->prepare("SELECT id, customer_id, customer_name FROM orders WHERE id = ?");
-            $deleteStmt = $conn->prepare("DELETE FROM orders WHERE id = ?");
+        if ($deleteOrderRef === '' && ($deleteOrderId === false || $deleteOrderId <= 0)) {
+            $errorMessage = 'Invalid order selected for deletion.';
         } else {
-            $fetchStmt = $conn->prepare("SELECT id, customer_id, customer_name FROM orders WHERE order_ref = ?");
-            $deleteStmt = $conn->prepare("DELETE FROM orders WHERE order_ref = ?");
-        }
-
-        $stockRestoreByIdStmt = $conn->prepare("UPDATE products SET stock = stock + ? WHERE product_id = ?");
-        $stockRestoreByNameStmt = $conn->prepare("UPDATE products SET stock = stock + ? WHERE REPLACE(LOWER(product_name), ' ', '') = ? LIMIT 1");
-
-        if ($fetchStmt && $deleteStmt && $stockRestoreByIdStmt && $stockRestoreByNameStmt) {
+            $isLegacyOrder = strncmp($deleteOrderRef, 'LEGACY-', 7) === 0;
             $conn->begin_transaction();
-
             try {
-                if ($isLegacyOrder && $deleteOrderId !== false && $deleteOrderId > 0) {
+                // Check if order_ref exists and is not empty for this order
+                $orderRefExists = false;
+                if ($deleteOrderRef !== '' && !$isLegacyOrder) {
+                    $checkOrderRef = $conn->prepare("SELECT id FROM orders WHERE order_ref = ?");
+                    $checkOrderRef->bind_param("s", $deleteOrderRef);
+                    $checkOrderRef->execute();
+                    $checkOrderRef->store_result();
+                    if ($checkOrderRef->num_rows > 0) {
+                        $orderRefExists = true;
+                    }
+                    $checkOrderRef->close();
+                }
+                if ($isLegacyOrder || !$orderRefExists) {
+                    // Legacy order: restore stock from orders table, then delete order
+                    $fetchStmt = $conn->prepare("SELECT quantity, product_id, product_name FROM orders WHERE id = ?");
+                    $deleteStmt = $conn->prepare("DELETE FROM orders WHERE id = ?");
                     $fetchStmt->bind_param("i", $deleteOrderId);
+                    $deleteStmt->bind_param("i", $deleteOrderId);
                 } else {
+                    // Normalized order: restore stock from order_items, then delete items and order
+                    $fetchStmt = $conn->prepare("SELECT product_id, product_name, quantity FROM order_items WHERE order_ref = ?");
+                    $deleteItemsStmt = $conn->prepare("DELETE FROM order_items WHERE order_ref = ?");
+                    $deleteOrderStmt = $conn->prepare("DELETE FROM orders WHERE order_ref = ?");
                     $fetchStmt->bind_param("s", $deleteOrderRef);
+                    $deleteItemsStmt->bind_param("s", $deleteOrderRef);
+                    $deleteOrderStmt->bind_param("s", $deleteOrderRef);
                 }
 
+                $stockRestoreByIdStmt = $conn->prepare("UPDATE products SET stock = stock + ? WHERE product_id = ?");
+                $stockRestoreByNameStmt = $conn->prepare("UPDATE products SET stock = stock + ? WHERE REPLACE(LOWER(product_name), ' ', '') = ? LIMIT 1");
+
+                // Fetch items to restore stock
                 $fetchStmt->execute();
                 $orderItemsResult = $fetchStmt->get_result();
                 if (!$orderItemsResult || $orderItemsResult->num_rows === 0) {
                     throw new Exception('Order not found.');
                 }
-
                 while ($itemRow = $orderItemsResult->fetch_assoc()) {
                     $itemQuantity = (int) ($itemRow['quantity'] ?? 0);
                     $itemProductId = (int) ($itemRow['product_id'] ?? 0);
                     $itemProductName = trim((string) ($itemRow['product_name'] ?? ''));
-
                     if ($itemQuantity > 0) {
                         if ($itemProductId > 0) {
                             $stockRestoreByIdStmt->bind_param("ii", $itemQuantity, $itemProductId);
@@ -137,139 +137,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_order'])) {
                     }
                 }
 
+                // Delete order/items
                 if ($isLegacyOrder && $deleteOrderId !== false && $deleteOrderId > 0) {
-                    $deleteStmt->bind_param("i", $deleteOrderId);
+                    if (!$deleteStmt->execute()) {
+                        throw new Exception('Unable to delete order.');
+                    }
+                    $deleteStmt->close();
                 } else {
-                    $deleteStmt->bind_param("s", $deleteOrderRef);
-                }
-
-                if (!$deleteStmt->execute()) {
-                    throw new Exception('Unable to delete order.');
+                    if (!$deleteItemsStmt->execute()) {
+                        throw new Exception('Unable to delete order items.');
+                    }
+                    if (!$deleteOrderStmt->execute()) {
+                        throw new Exception('Unable to delete order.');
+                    }
+                    $deleteItemsStmt->close();
+                    $deleteOrderStmt->close();
                 }
 
                 $conn->commit();
                 $successMessage = 'Order deleted successfully.';
-            } catch (Exception $e) {
-                $conn->rollback();
-                $errorMessage = $e->getMessage();
-            }
-
-            $fetchStmt->close();
-            $deleteStmt->close();
-            $stockRestoreByIdStmt->close();
-            $stockRestoreByNameStmt->close();
-        } else {
-            $errorMessage = 'Unable to prepare delete request.';
-            if ($fetchStmt) {
                 $fetchStmt->close();
-            }
-            if ($deleteStmt) {
-                $deleteStmt->close();
-            }
-            if ($stockRestoreByIdStmt) {
                 $stockRestoreByIdStmt->close();
-            }
-            if ($stockRestoreByNameStmt) {
-                $stockRestoreByNameStmt->close();
-            }
-        }
-    }
-    }
-} elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['create_order'])) {
-    if (!$canCreateOrder) {
-        $errorMessage = 'Only admin and staff can create orders.';
-    } else {
-    $selectedCustomerId = filter_input(INPUT_POST, 'customer_id', FILTER_VALIDATE_INT);
-    $customerName = '';
-    $orderItemsRaw = trim((string) ($_POST['order_items'] ?? ''));
-    $orderItems = [];
-
-    if ($selectedCustomerId !== false && $selectedCustomerId > 0) {
-        // Fetch customer name from customers_db.customer_acc
-        $customerName = '';
-        $customerConn = new mysqli('localhost', 'root', '', 'customers_db');
-        if ($customerConn->connect_error === false) {
-            $customerStmt = $customerConn->prepare("SELECT username AS name FROM customer_acc WHERE id = ? LIMIT 1");
-            if ($customerStmt) {
-                $customerStmt->bind_param("i", $selectedCustomerId);
-                $customerStmt->execute();
-                $customerResult = $customerStmt->get_result();
-                if ($customerResult && $customerResult->num_rows > 0) {
-                    $customerRow = $customerResult->fetch_assoc();
-                    $customerName = trim((string) ($customerRow['name'] ?? ''));
-                }
-                $customerStmt->close();
-            }
-            $customerConn->close();
-        }
-    }
-
-    if ($orderItemsRaw !== '') {
-        $decodedItems = json_decode($orderItemsRaw, true);
-        if (is_array($decodedItems)) {
-            foreach ($decodedItems as $item) {
-                $productId = filter_var($item['product_id'] ?? null, FILTER_VALIDATE_INT);
-                $productName = trim((string) ($item['product_name'] ?? ''));
-                $productSize = trim((string) ($item['product_size'] ?? ''));
-                $quantity = filter_var($item['quantity'] ?? null, FILTER_VALIDATE_INT);
-                $unitPrice = filter_var($item['unit_price'] ?? null, FILTER_VALIDATE_FLOAT);
-                // If product_name is missing but product_id is present, fetch product_name from DB
-                if ($productId !== false && $productId > 0 && $productName === '') {
-                    $prodStmt = $conn->prepare("SELECT product_name FROM products WHERE product_id = ? LIMIT 1");
-                    if ($prodStmt) {
-                        $prodStmt->bind_param("i", $productId);
-                        $prodStmt->execute();
-                        $prodResult = $prodStmt->get_result();
-                        if ($prodResult && $prodResult->num_rows > 0) {
-                            $prodRow = $prodResult->fetch_assoc();
-                            $productName = trim((string) ($prodRow['product_name'] ?? ''));
-                        }
-                        $prodStmt->close();
-                    }
-                }
-                if ($productId !== false && $productId > 0 && $productName !== '' && $productSize !== '' && $quantity !== false && $quantity > 0 && $unitPrice !== false) {
-                    $orderItems[] = [
-                        'product_id' => (int) $productId,
-                        'product_name' => $productName,
-                        'product_size' => $productSize,
-                        'quantity' => (int) $quantity,
-                        'unit_price' => (float) $unitPrice
-                    ];
-                }
-            }
-        }
-    }
-
-    if ($customerName === '' || empty($orderItems)) {
-        $errorMessage = 'Please select a valid customer and add at least one item.';
-    } else {
-        $orderStmt = $conn->prepare("INSERT INTO orders (customer_id, order_ref, product_id, product_name, product_size, quantity, unit_price) VALUES (?, ?, ?, ?, ?, ?, ?)");
-        if ($orderStmt) {
-            $conn->begin_transaction();
-            $orderRef = 'ORD-' . strtoupper(substr(md5(uniqid((string) mt_rand(), true)), 0, 10));
-            try {
-                foreach ($orderItems as $item) {
-                    $orderStmt->bind_param("isissid", $selectedCustomerId, $orderRef, $item['product_id'], $item['product_name'], $item['product_size'], $item['quantity'], $item['unit_price']);
-                    if (!$orderStmt->execute()) {
-                        throw new Exception('Unable to create order. Please try again.');
-                    }
-                }
-                $conn->commit();
-                $successMessage = 'Order created successfully.';
+$stockRestoreByNameStmt->close();
             } catch (Exception $e) {
                 $conn->rollback();
                 $errorMessage = $e->getMessage();
             }
-            $orderStmt->close();
-        } else {
-            $errorMessage = 'Unable to prepare order request.';
         }
-    }
     }
 }
-
-
-// Use customers_db for customer options
+$customerConn = new mysqli('localhost', 'root', '', 'customers_db');
 $customerConn = new mysqli('localhost', 'root', '', 'customers_db');
 if ($customerConn->connect_error) {
     die('Could not connect to customers_db: ' . $customerConn->connect_error);
@@ -319,7 +216,80 @@ foreach ($productOptions as $productOption) {
 
 // Fetch recent order items (one row per item)
 
-$orderRows = $conn->query("SELECT id, order_ref, customer_id, product_name, product_size, quantity, unit_price, created_at FROM orders ORDER BY created_at DESC, id DESC");
+// Fetch recent orders (one row per order)
+
+// Fetch recent orders (header only)
+$orderRows = $conn->query("SELECT id, order_ref, customer_id, total_amount, created_at FROM orders ORDER BY created_at DESC, id DESC LIMIT 20");
+
+// Build order summaries using normalized order_items
+$orderSummaries = [];
+if ($orderRows && $orderRows->num_rows > 0) {
+    // Build a map of customer_id => most recent recipient_name from address table
+    $addressNameMap = [];
+    $web_conn = new mysqli('localhost', 'root', '', 'customers_db');
+    if (!$web_conn->connect_error) {
+        $addressRes = $web_conn->query("SELECT customer_id, recipient_name FROM address WHERE recipient_name IS NOT NULL AND recipient_name != '' ORDER BY id DESC");
+        if ($addressRes && $addressRes->num_rows > 0) {
+            while ($row = $addressRes->fetch_assoc()) {
+                if (!isset($addressNameMap[$row['customer_id']])) {
+                    $addressNameMap[$row['customer_id']] = $row['recipient_name'];
+                }
+            }
+        }
+        $web_conn->close();
+    }
+    while ($order = $orderRows->fetch_assoc()) {
+        $order_ref = $order['order_ref'];
+        $order_id = $order['id'];
+        $customer_id = $order['customer_id'];
+        $created_at = $order['created_at'];
+        $subtotal = (float)($order['total_amount'] ?? 0);
+        $products = [];
+        $quantity = 0;
+
+        // Fetch order items for this order_ref
+        $itemsStmt = $conn->prepare("SELECT product_name, quantity, unit_price FROM order_items WHERE order_ref = ?");
+        $itemsStmt->bind_param("s", $order_ref);
+        $itemsStmt->execute();
+        $itemsResult = $itemsStmt->get_result();
+        if ($itemsResult && $itemsResult->num_rows > 0) {
+            while ($item = $itemsResult->fetch_assoc()) {
+                $products[] = $item['product_name'];
+                $quantity += (int)$item['quantity'];
+            }
+        }
+        $itemsStmt->close();
+
+        // Fallback for legacy orders (no order_items)
+        if (empty($products)) {
+            $legacyStmt = $conn->prepare("SELECT product_name, quantity, unit_price FROM orders WHERE order_ref = ?");
+            $legacyStmt->bind_param("s", $order_ref);
+            $legacyStmt->execute();
+            $legacyResult = $legacyStmt->get_result();
+            if ($legacyResult && $legacyResult->num_rows > 0) {
+                while ($item = $legacyResult->fetch_assoc()) {
+                    $products[] = $item['product_name'];
+                    $quantity += (int)$item['quantity'];
+                }
+            }
+            $legacyStmt->close();
+        }
+
+        // Prefer recipient_name if available, else fallback to username
+        $customer_name = $addressNameMap[(int)$customer_id] ?? ($customerNameMap[(int)$customer_id] ?? '-');
+
+        $orderSummaries[] = [
+            'order_ref' => $order_ref,
+            'customer_id' => $customer_id,
+            'customer_name' => $customer_name,
+            'products' => $products,
+            'quantity' => $quantity,
+            'subtotal' => $subtotal,
+            'created_at' => $created_at
+        ];
+    }
+}
+
 // Build a map of customer_id => customer_name for quick lookup from customers_db
 $customerNameMap = [];
 $customerConn = new mysqli('localhost', 'root', '', 'customers_db');
@@ -336,56 +306,89 @@ $customerConn->close();
 // Build a map of customer_id => most recent recipient_name from address table (from website DB)
 $addressNameMap = [];
 $web_conn = new mysqli('localhost', 'root', '', 'customers_db');
-if ($web_conn->connect_error) {
-    die('Could not connect to customers_db: ' . $web_conn->connect_error);
-}
-$addressRes = $web_conn->query("SELECT customer_id, recipient_name FROM address WHERE customer_id IS NOT NULL AND recipient_name != '' ORDER BY id DESC");
-if ($addressRes && $addressRes->num_rows > 0) {
-    while ($row = $addressRes->fetch_assoc()) {
-        $cid = (int)$row['customer_id'];
-        if (!isset($addressNameMap[$cid])) {
-            $addressNameMap[$cid] = $row['recipient_name'];
-        }
-    }
-}
-unset($web_conn);
+        $deleteOrderRef = trim((string) ($_POST['delete_order_ref'] ?? ''));
+        $deleteOrderId = filter_input(INPUT_POST, 'delete_order_id', FILTER_VALIDATE_INT);
 
-// Group by order_ref
-$orderSummaries = [];
-if ($orderRows && $orderRows->num_rows > 0) {
-    $grouped = [];
-    while ($orderRow = $orderRows->fetch_assoc()) {
-        $orderRef = $orderRow['order_ref'];
-        if (!isset($grouped[$orderRef])) {
-            $customerName = '';
-            if (isset($orderRow['customer_id'])) {
-                $cid = (int)$orderRow['customer_id'];
-                if (isset($addressNameMap[$cid])) {
-                    $customerName = $addressNameMap[$cid];
-                } elseif (isset($customerNameMap[$cid])) {
-                    $customerName = $customerNameMap[$cid];
-                }
+        if (($deleteOrderRef === '' || $deleteOrderRef === null) && ($deleteOrderId === false || $deleteOrderId <= 0)) {
+            // Only show error if this is a real delete POST, not just page load
+            if (isset($_POST['delete_order'])) {
+                $errorMessage = 'Invalid order selected for deletion.';
             }
-            $grouped[$orderRef] = [
-                'order_ref' => $orderRef,
-                'customer_name' => $customerName,
-                'products' => [],
-                'quantity' => 0,
-                'subtotal' => 0,
-                'created_at' => (string)($orderRow['created_at'] ?? '')
-            ];
+        } else {
+            $conn->begin_transaction();
+            try {
+                // If order_ref is empty, always use id (legacy order)
+                if ($deleteOrderRef === '' || $deleteOrderRef === null) {
+                    $fetchStmt = $conn->prepare("SELECT quantity, product_id, product_name FROM orders WHERE id = ?");
+                    $deleteStmt = $conn->prepare("DELETE FROM orders WHERE id = ?");
+                    $fetchStmt->bind_param("i", $deleteOrderId);
+                    $deleteStmt->bind_param("i", $deleteOrderId);
+                } else {
+                    // Normalized order: restore stock from order_items, then delete items and order
+                    $fetchStmt = $conn->prepare("SELECT product_id, product_name, quantity FROM order_items WHERE order_ref = ?");
+                    $deleteItemsStmt = $conn->prepare("DELETE FROM order_items WHERE order_ref = ?");
+                    $deleteOrderStmt = $conn->prepare("DELETE FROM orders WHERE order_ref = ?");
+                    $fetchStmt->bind_param("s", $deleteOrderRef);
+                    $deleteItemsStmt->bind_param("s", $deleteOrderRef);
+                    $deleteOrderStmt->bind_param("s", $deleteOrderRef);
+                }
+
+                $stockRestoreByIdStmt = $conn->prepare("UPDATE products SET stock = stock + ? WHERE product_id = ?");
+                $stockRestoreByNameStmt = $conn->prepare("UPDATE products SET stock = stock + ? WHERE REPLACE(LOWER(product_name), ' ', '') = ? LIMIT 1");
+
+                // Fetch items to restore stock
+                $fetchStmt->execute();
+                $orderItemsResult = $fetchStmt->get_result();
+                if (!$orderItemsResult || $orderItemsResult->num_rows === 0) {
+                    throw new Exception('Order not found.');
+                }
+                while ($itemRow = $orderItemsResult->fetch_assoc()) {
+                    $itemQuantity = (int) ($itemRow['quantity'] ?? 0);
+                    $itemProductId = (int) ($itemRow['product_id'] ?? 0);
+                    $itemProductName = trim((string) ($itemRow['product_name'] ?? ''));
+                    if ($itemQuantity > 0) {
+                        if ($itemProductId > 0) {
+                            $stockRestoreByIdStmt->bind_param("ii", $itemQuantity, $itemProductId);
+                            if (!$stockRestoreByIdStmt->execute()) {
+                                throw new Exception('Unable to restore stock for deleted order.');
+                            }
+                        } elseif ($itemProductName !== '') {
+                            $normProductName = strtolower(str_replace(' ', '', $itemProductName));
+                            $stockRestoreByNameStmt->bind_param("is", $itemQuantity, $normProductName);
+                            if (!$stockRestoreByNameStmt->execute()) {
+                                throw new Exception('Unable to restore stock for deleted order.');
+                            }
+                        }
+                    }
+                }
+
+                // Delete order/items
+                if ($deleteOrderRef === '' || $deleteOrderRef === null) {
+                    if (!$deleteStmt->execute()) {
+                        throw new Exception('Unable to delete order.');
+                    }
+                    $deleteStmt->close();
+                } else {
+                    if (!$deleteItemsStmt->execute()) {
+                        throw new Exception('Unable to delete order items.');
+                    }
+                    if (!$deleteOrderStmt->execute()) {
+                        throw new Exception('Unable to delete order.');
+                    }
+                    $deleteItemsStmt->close();
+                    $deleteOrderStmt->close();
+                }
+
+                $conn->commit();
+                $successMessage = 'Order deleted successfully.';
+                $fetchStmt->close();
+                $stockRestoreByIdStmt->close();
+                $stockRestoreByNameStmt->close();
+            } catch (Exception $e) {
+                $conn->rollback();
+                $errorMessage = $e->getMessage();
+            }
         }
-        $productDisplay = $orderRow['product_name'] ?? '';
-        if (!empty($orderRow['product_size'])) {
-            $productDisplay .= ' (' . $orderRow['product_size'] . ')';
-        }
-        $grouped[$orderRef]['products'][] = $productDisplay;
-        $grouped[$orderRef]['quantity'] += isset($orderRow['quantity']) ? (int)$orderRow['quantity'] : 0;
-        $grouped[$orderRef]['subtotal'] += (isset($orderRow['quantity']) ? (int)$orderRow['quantity'] : 0) * (isset($orderRow['unit_price']) ? (float)$orderRow['unit_price'] : 0.0);
-    }
-    // Only show the most recent 20 orders
-    $orderSummaries = array_slice(array_values($grouped), 0, 20);
-}
 
 $ordersSummary = [
     'total_orders' => 0,
@@ -530,7 +533,7 @@ if ($ordersDbConn->connect_error) {
         }
     </style>
 </head>
-<body class="orders-page" data-open-order-modal="<?php echo $errorMessage !== '' ? '1' : '0'; ?>">
+<body class="orders-page">
 <script>
 window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
 </script>
@@ -602,13 +605,71 @@ window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TA
                     </thead>
                     <tbody id="ordersTableBody">
                     <?php if (!empty($orderSummaries)): ?>
-                        <?php foreach ($orderSummaries as $orderSummary): ?>
-                            <tr class="order-summary-row">
+                        <?php foreach ($orderSummaries as $orderSummary):
+                            // Prepare details for modal (fetch all info for this order)
+                            // Fetch latest address for this customer
+                            $address = '-';
+                            if (!empty($orderSummary['customer_id'])) {
+                                $addrConn = new mysqli('localhost', 'root', '', 'customers_db');
+                                if (!$addrConn->connect_error) {
+                                    $addrRes = $addrConn->query("SELECT street, city, province, postal_code, country FROM address WHERE customer_id = " . (int)$orderSummary['customer_id'] . " ORDER BY id DESC LIMIT 1");
+                                    if ($addrRes && $addrRes->num_rows > 0) {
+                                        $addrRow = $addrRes->fetch_assoc();
+                                        $address = $addrRow['street'] . ', ' . $addrRow['city'] . ', ' . $addrRow['province'] . ' ' . $addrRow['postal_code'] . ', ' . $addrRow['country'];
+                                    }
+                                    $addrConn->close();
+                                }
+                            }
+                            $orderDetails = [
+                                'order_id' => $orderSummary['order_ref'],
+                                'created_at' => $orderSummary['created_at'],
+                                'customer_name' => $orderSummary['customer_name'],
+                                'customer_address' => $address,
+                                'total_qty' => $orderSummary['quantity'],
+                                'subtotal' => $orderSummary['subtotal'],
+                                'shipping' => 50,
+                                'tax' => 0,
+                                'total' => $orderSummary['subtotal'] + 50,
+                                'items' => []
+                            ];
+                            // Fetch order items for this order_ref
+                            $items = [];
+                            $itemsStmt = $conn->prepare("SELECT product_name, product_size, quantity, unit_price FROM order_items WHERE order_ref = ?");
+                            $itemsStmt->bind_param("s", $orderSummary['order_ref']);
+                            $itemsStmt->execute();
+                            $itemsResult = $itemsStmt->get_result();
+                            if ($itemsResult && $itemsResult->num_rows > 0) {
+                                while ($item = $itemsResult->fetch_assoc()) {
+                                    $item['line_total'] = (float)$item['unit_price'] * (int)$item['quantity'];
+                                    $items[] = $item;
+                                }
+                            }
+                            $itemsStmt->close();
+                            // Fallback for legacy orders (no order_items)
+                            if (empty($items)) {
+                                $legacyStmt = $conn->prepare("SELECT product_name, product_size, quantity, unit_price FROM orders WHERE order_ref = ?");
+                                $legacyStmt->bind_param("s", $orderSummary['order_ref']);
+                                $legacyStmt->execute();
+                                $legacyResult = $legacyStmt->get_result();
+                                if ($legacyResult && $legacyResult->num_rows > 0) {
+                                    while ($item = $legacyResult->fetch_assoc()) {
+                                        $item['line_total'] = (float)$item['unit_price'] * (int)$item['quantity'];
+                                        $items[] = $item;
+                                    }
+                                }
+                                $legacyStmt->close();
+                            }
+                            $orderDetails['items'] = $items;
+                            $orderDetails['total'] = $orderSummary['subtotal'];
+                            // Optionally, add shipping if available (not present in current schema)
+                            $dataOrderDetails = htmlspecialchars(json_encode($orderDetails), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                        ?>
+                            <tr class="order-summary-row" data-order-details="<?php echo $dataOrderDetails; ?>">
                                 <td><?php echo htmlspecialchars($orderSummary['order_ref']); ?></td>
                                 <td><?php echo htmlspecialchars($orderSummary['customer_name']); ?></td>
                                 <td><?php echo htmlspecialchars(implode(', ', $orderSummary['products'])); ?></td>
                                 <td><?php echo (int)$orderSummary['quantity']; ?></td>
-                                <td>₱<?php echo number_format($orderSummary['subtotal'], 2); ?></td>
+                                <td>₱<?php echo number_format($orderSummary['subtotal'] + 50, 2); ?></td>
                                 <td><?php echo htmlspecialchars($orderSummary['created_at']); ?></td>
                                 <?php if ($isAdmin): ?>
                                     <td>
@@ -633,117 +694,7 @@ window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TA
     </div>
 </div>
 
-<div id="orderModal" class="orders-modal">
-    <div class="orders-modal-content">
-        <div class="orders-modal-header">
-            <h3>Create Order</h3>
-            <button type="button" class="orders-modal-close" onclick="closeOrderModal()">&times;</button>
-        </div>
-        <div class="orders-modal-body">
-            <div class="orders-form-panel">
-                <form method="POST" action="" id="createOrderForm">
-                    <div class="orders-section-header">
-                        <h4>Products</h4>
-                    </div>
 
-                    <div class="orders-product-controls">
-                        <select id="product_selector">
-                            <option value="">Select</option>
-                        </select>
-                        <select id="product_size_selector">
-                            <option value="">Select size</option>
-                        </select>
-                        <input type="number" id="product_quantity" min="1" value="1" placeholder="Qty">
-                        <button type="button" id="confirm_add_item_btn" class="action-btn">Confirm</button>
-                    </div>
-
-                    <div class="orders-items-table-wrap">
-                        <table class="orders-items-table">
-                            <thead>
-                                <tr>
-                                    <th>Products</th>
-                                    <th>Size</th>
-                                    <th>Quantity</th>
-                                    <th>Total</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody id="orderItemsTableBody">
-                                <tr>
-                                    <td colspan="5" class="orders-empty-items">No items added.</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-
-                    <input type="hidden" id="order_items" name="order_items" value="[]">
-
-                    <div class="orders-payment-box">
-                        <h4>Payment</h4>
-                        <div class="orders-payment-row">
-                            <span>Subtotal</span>
-                            <strong id="summarySubtotal">₱0.00</strong>
-                        </div>
-                        <!-- Tax removed -->
-                        <div class="orders-payment-row total">
-                            <span>Total</span>
-                            <strong id="summaryTotal">₱0.00</strong>
-                        </div>
-                    </div>
-
-                    <label for="customer_id">Customer</label>
-                    <select id="customer_id" name="customer_id" required onchange="updateCustomerDetails()">
-                        <option value="">Select customer</option>
-                        <?php foreach ($customerOptions as $customer): ?>
-                            <option
-                                value="<?php echo (int) $customer['id']; ?>"
-                                data-name="<?php echo htmlspecialchars($customer['name']); ?>"
-                                data-address="<?php echo htmlspecialchars($customer['address']); ?>"
-                                data-contact="<?php echo htmlspecialchars($customer['contact_number']); ?>"
-                            >
-                                <?php echo htmlspecialchars($customer['name']); ?>
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-
-                    <div class="orders-form-actions">
-                        <button type="submit" name="create_order" <?php echo (!$canCreateOrder || empty($customerOptions) || empty($productOptions)) ? 'disabled' : ''; ?>>Create Order</button>
-                        <button type="button" onclick="closeOrderModal()">Cancel</button>
-                    </div>
-
-                    <?php if (empty($customerOptions) || empty($productOptions)): ?>
-                        <p class="status-error">
-                            <?php if (empty($customerOptions) && empty($productOptions)): ?>
-                                No customers and products found. Add customer and product first.
-                            <?php elseif (empty($customerOptions)): ?>
-                                No customers found. Add a customer first.
-                            <?php else: ?>
-                                No products found. Add products first.
-                            <?php endif; ?>
-                        </p>
-                    <?php endif; ?>
-                </form>
-            </div>
-
-            <div class="orders-right-panel">
-                <div class="orders-info-card customer-details-panel">
-                    <h4>Customer</h4>
-                    <div class="customer-detail-row">
-                        <span class="customer-detail-value" id="detailName">No customer selected</span>
-                        </div>
-                    <h4>Contact Information</h4>
-                    <div class="customer-detail-row">
-                        <span class="customer-detail-value" id="detailContact">-</span>
-                    </div>
-                    <h4>Shipping Address</h4>
-                    <div class="customer-detail-row">
-                        <span class="customer-detail-value" id="detailAddress">-</span>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-</div>
 
 <div id="orderDetailsModal" class="orders-modal">
     <div class="orders-modal-content">
@@ -789,6 +740,10 @@ window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TA
                         <span>Subtotal</span>
                         <strong id="detailsSubtotal">₱0.00</strong>
                     </div>
+                    <div class="orders-payment-row">
+                        <span>Shipping</span>
+                        <strong id="detailsShipping">₱0.00</strong>
+                    </div>
                     <div class="orders-payment-row muted" style="display:none;">
                         <span>Estimated tax (10%)</span>
                         <strong id="detailsTax">₱0.00</strong>
@@ -805,6 +760,11 @@ window.orderProductCatalog = <?php echo json_encode($productCatalog, JSON_HEX_TA
                     <h4>Customer</h4>
                     <div class="customer-detail-row">
                         <span class="customer-detail-value" id="detailsCustomerName">-</span>
+                    </div>
+
+                    <div class="customer-detail-row">
+                        <h4 style="margin-bottom:2px;">Address</h4>
+                        <span class="customer-detail-value" id="detailsCustomerAddress">-</span>
                     </div>
                     <h4>Total Quantity</h4>
                     <div class="customer-detail-row">

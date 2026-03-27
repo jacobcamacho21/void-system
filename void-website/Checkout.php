@@ -1,5 +1,35 @@
 <?php
 session_name('ecommerce_session'); session_start();
+// --- Ensure orders table has all required columns for normalized schema ---
+$order_mig_conn = new mysqli('localhost', 'root', '', 'void_inventory');
+if (!$order_mig_conn->connect_error) {
+    // Add order_ref if missing
+    $colCheck = $order_mig_conn->query("SHOW COLUMNS FROM orders LIKE 'order_ref'");
+    if (!$colCheck || $colCheck->num_rows === 0) {
+        $order_mig_conn->query("ALTER TABLE orders ADD COLUMN order_ref VARCHAR(32) NOT NULL AFTER customer_id");
+    }
+    // Add total_amount if missing
+    $colCheck = $order_mig_conn->query("SHOW COLUMNS FROM orders LIKE 'total_amount'");
+    if (!$colCheck || $colCheck->num_rows === 0) {
+        $order_mig_conn->query("ALTER TABLE orders ADD COLUMN total_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER order_ref");
+    }
+    // Add status if missing
+    $colCheck = $order_mig_conn->query("SHOW COLUMNS FROM orders LIKE 'status'");
+    if (!$colCheck || $colCheck->num_rows === 0) {
+        $order_mig_conn->query("ALTER TABLE orders ADD COLUMN status VARCHAR(32) NOT NULL DEFAULT 'Pending' AFTER total_amount");
+    }
+    // Add created_at if missing
+    $colCheck = $order_mig_conn->query("SHOW COLUMNS FROM orders LIKE 'created_at'");
+    if (!$colCheck || $colCheck->num_rows === 0) {
+        $order_mig_conn->query("ALTER TABLE orders ADD COLUMN created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP AFTER status");
+    }
+    // Add order_ref to order_items if missing
+    $colCheck = $order_mig_conn->query("SHOW COLUMNS FROM order_items LIKE 'order_ref'");
+    if (!$colCheck || $colCheck->num_rows === 0) {
+        $order_mig_conn->query("ALTER TABLE order_items ADD COLUMN order_ref VARCHAR(32) NOT NULL AFTER order_id");
+    }
+    $order_mig_conn->close();
+}
 require_once __DIR__ . '/config_customers.php';
 if (!isset($_SESSION['customer_username'])) {
     header('Location: Login.php');
@@ -60,8 +90,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        // --- ORDER PLACEMENT LOGIC ---
-        // Connect to inventory/orders DB
+        // --- ORDER PLACEMENT LOGIC (normalized schema) ---
         $order_conn = new mysqli('localhost', 'root', '', 'void_inventory');
         if ($order_conn->connect_error) {
             $formError = 'Order DB connection failed.';
@@ -69,20 +98,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $cart = $_SESSION['cart'] ?? [];
             $allSuccess = true;
             $insufficientStock = [];
-            // First, check stock for all items
+            $total_amount = 0;
+            // First, check stock for all items and calculate total
             foreach ($cart as $item) {
                 $product = $item['product'];
                 $size = $item['size'];
                 $qty = (int)$item['quantity'];
                 $normProduct = strtolower(str_replace(' ', '', $product));
-                $stmt = $order_conn->prepare('SELECT stock FROM products WHERE REPLACE(LOWER(product_name), " ", "") = ? AND product_size = ?');
+                $stmt = $order_conn->prepare('SELECT stock, unit_price FROM products WHERE REPLACE(LOWER(product_name), " ", "") = ? AND product_size = ?');
                 $stmt->bind_param('ss', $normProduct, $size);
                 $stmt->execute();
-                $stmt->bind_result($stock);
+                $stmt->bind_result($stock, $unit_price);
                 $stmt->fetch();
                 $stmt->close();
                 if ($stock === null || $stock < $qty) {
                     $insufficientStock[] = $product . ' (' . $size . ')';
+                } else {
+                    if (!$unit_price) {
+                        $unit_price = 350;
+                        if ($product === 'Philemon' || $product === 'Evoker') $unit_price = 400;
+                        if ($product === 'Bubbles') $unit_price = 300;
+                    }
+                    $total_amount += $unit_price * $qty;
                 }
             }
             if (count($insufficientStock) > 0) {
@@ -91,42 +128,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } else {
                 // All items have enough stock, proceed to place order and decrease stock
                 $order_ref = uniqid('ORD');
-                foreach ($cart as $item) {
-                    $product = $item['product'];
-                    $size = $item['size'];
-                    $qty = (int)$item['quantity'];
-                    $normProduct = strtolower(str_replace(' ', '', $product));
-                    // Decrease stock
-                    $stmt = $order_conn->prepare('UPDATE products SET stock = stock - ? WHERE REPLACE(LOWER(product_name), " ", "") = ? AND product_size = ? AND stock >= ?');
-                    $stmt->bind_param('issi', $qty, $normProduct, $size, $qty);
-                    $stmt->execute();
-                    if ($stmt->affected_rows === 0) {
-                        $allSuccess = false;
+                $status = 'Pending';
+                // Insert order header
+                $order_stmt = $order_conn->prepare('INSERT INTO orders (customer_id, order_ref, total_amount, status, created_at) VALUES (?, ?, ?, ?, NOW())');
+                $order_stmt->bind_param('isds', $customer_id, $order_ref, $total_amount, $status);
+                if (!$order_stmt->execute()) {
+                    $allSuccess = false;
+                    $formError = 'Order failed: could not create order.';
+                } else {
+                    $order_id = $order_stmt->insert_id;
+                    // Insert order items
+                    foreach ($cart as $item) {
+                        $product = $item['product'];
+                        $size = $item['size'];
+                        $qty = (int)$item['quantity'];
+                        $normProduct = strtolower(str_replace(' ', '', $product));
+                        // Decrease stock
+                        $stmt = $order_conn->prepare('UPDATE products SET stock = stock - ? WHERE REPLACE(LOWER(product_name), " ", "") = ? AND product_size = ? AND stock >= ?');
+                        $stmt->bind_param('issi', $qty, $normProduct, $size, $qty);
+                        $stmt->execute();
+                        if ($stmt->affected_rows === 0) {
+                            $allSuccess = false;
+                        }
+                        $stmt->close();
+                        // Get product_id and unit_price
+                        $prod_stmt = $order_conn->prepare('SELECT product_id, unit_price, product_name FROM products WHERE REPLACE(LOWER(product_name), " ", "") = ? AND product_size = ? LIMIT 1');
+                        $prod_stmt->bind_param('ss', $normProduct, $size);
+                        $prod_stmt->execute();
+                        $prod_stmt->bind_result($product_id, $unit_price, $dbProductName);
+                        $prod_stmt->fetch();
+                        $prod_stmt->close();
+                        if (!$product_id) $product_id = null;
+                        if (!$unit_price) {
+                            $unit_price = 350;
+                            if ($product === 'Philemon' || $product === 'Evoker') $unit_price = 400;
+                            if ($product === 'Bubbles') $unit_price = 300;
+                        }
+                        $finalProductName = $dbProductName ?: $product;
+                        // Insert into order_items (normalized, use order_ref)
+                        $item_stmt = $order_conn->prepare('INSERT INTO order_items (order_id, order_ref, product_id, product_name, product_size, quantity, unit_price) VALUES (?, ?, ?, ?, ?, ?, ?)');
+                        $item_stmt->bind_param('isissid', $order_id, $order_ref, $product_id, $finalProductName, $size, $qty, $unit_price);
+                        $item_stmt->execute();
+                        $item_stmt->close();
                     }
-                    $stmt->close();
-                    // Get product_id and unit_price
-                    $prod_stmt = $order_conn->prepare('SELECT product_id, unit_price, product_name FROM products WHERE REPLACE(LOWER(product_name), " ", "") = ? AND product_size = ? LIMIT 1');
-                    $prod_stmt->bind_param('ss', $normProduct, $size);
-                    $prod_stmt->execute();
-                    $prod_stmt->bind_result($product_id, $unit_price, $dbProductName);
-                    $prod_stmt->fetch();
-                    $prod_stmt->close();
-                    if (!$product_id) $product_id = null;
-                    if (!$unit_price) {
-                        // fallback logic for price
-                        $unit_price = 350;
-                        if ($product === 'Philemon' || $product === 'Evoker') $unit_price = 400;
-                        if ($product === 'Bubbles') $unit_price = 300;
-                    }
-                    $finalProductName = $dbProductName ?: $product;
-                    // Ensure display_name is set from checkout form name
-                    $display_name = $name;
-                    // Insert directly into orders table (one row per item)
-                    $item_stmt = $order_conn->prepare('INSERT INTO orders (customer_id, order_ref, product_id, product_name, product_size, quantity, unit_price, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())');
-                    $item_stmt->bind_param('isissid', $customer_id, $order_ref, $product_id, $finalProductName, $size, $qty, $unit_price);
-                    $item_stmt->execute();
-                    $item_stmt->close();
                 }
+                $order_stmt->close();
             }
             $order_conn->close();
             if ($allSuccess && count($insufficientStock) === 0) {

@@ -1,14 +1,14 @@
-function showForm(formId) {
-    document.querySelectorAll('.dbLogin').forEach(form => form.classList.remove('active'));
-    document.getElementById(formId).classList.add('active');
-}
+
+document.getElementById('ordersTableBody').addEventListener('click', function(event) {
+    const row = event.target.closest('.order-summary-row');
+    if (row) {
+        console.log('Row clicked!', row, row.getAttribute('data-order-details'));
+    }
+});
 
 document.addEventListener('DOMContentLoaded', function () {
     const orderModal = document.getElementById('orderModal');
     const orderDetailsModal = document.getElementById('orderDetailsModal');
-    if (!orderModal) {
-        return;
-    }
 
     const orderItems = [];
     const orderProductCatalog = (window.orderProductCatalog && typeof window.orderProductCatalog === 'object') ? window.orderProductCatalog : {};
@@ -66,9 +66,11 @@ document.addEventListener('DOMContentLoaded', function () {
         const detailsCreatedAt = document.getElementById('detailsCreatedAt');
         const detailsItemsTableBody = document.getElementById('detailsItemsTableBody');
         const detailsSubtotal = document.getElementById('detailsSubtotal');
+        const detailsShipping = document.getElementById('detailsShipping');
         const detailsTax = document.getElementById('detailsTax');
         const detailsTotal = document.getElementById('detailsTotal');
         const detailsCustomerName = document.getElementById('detailsCustomerName');
+        const detailsCustomerAddress = document.getElementById('detailsCustomerAddress');
         const detailsTotalQty = document.getElementById('detailsTotalQty');
         const detailsDeleteOrderRef = document.getElementById('detailsDeleteOrderRef');
         const detailsDeleteOrderId = document.getElementById('detailsDeleteOrderId');
@@ -80,6 +82,9 @@ document.addEventListener('DOMContentLoaded', function () {
         detailsOrderId.textContent = String(details.order_id || '-');
         detailsCreatedAt.textContent = details.created_at || '-';
         detailsCustomerName.textContent = details.customer_name || '-';
+        if (detailsCustomerAddress) {
+            detailsCustomerAddress.textContent = details.customer_address || '-';
+        }
         detailsTotalQty.textContent = String(details.total_qty || 0);
 
         if (detailsDeleteOrderRef && detailsDeleteOrderId) {
@@ -109,9 +114,14 @@ document.addEventListener('DOMContentLoaded', function () {
             });
         }
 
-        detailsSubtotal.textContent = formatCurrency(Number(details.subtotal || 0));
+        const subtotal = Number(details.subtotal || 0);
+        const shipping = 50;
+        detailsSubtotal.textContent = formatCurrency(subtotal);
+        if (detailsShipping) {
+            detailsShipping.textContent = formatCurrency(shipping);
+        }
         detailsTax.textContent = formatCurrency(Number(details.tax || 0));
-        detailsTotal.textContent = formatCurrency(Number(details.total || 0));
+        detailsTotal.textContent = formatCurrency(subtotal + shipping);
     }
 
     function updateOrderSummary() {
@@ -337,18 +347,18 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    const summaryRows = document.querySelectorAll('.order-summary-row');
-    summaryRows.forEach(function (row) {
-        row.addEventListener('click', function (event) {
-            if (event.target.closest('.order-delete-form')) {
+    // Use event delegation for order row clicks (no duplicate declaration)
+    var ordersTableBodyEl = document.getElementById('ordersTableBody');
+    if (ordersTableBodyEl) {
+        ordersTableBodyEl.addEventListener('click', function(event) {
+            const row = event.target.closest('.order-summary-row');
+            if (!row || event.target.closest('.order-delete-form')) {
                 return;
             }
-
             const rawDetails = row.getAttribute('data-order-details');
             if (!rawDetails) {
                 return;
             }
-
             try {
                 const details = JSON.parse(rawDetails);
                 renderOrderDetails(details);
@@ -357,7 +367,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 console.error('Invalid order details payload', error);
             }
         });
-    });
+    }
 
     window.addEventListener('click', function (event) {
         if (event.target === orderModal) {

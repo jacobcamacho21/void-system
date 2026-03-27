@@ -125,11 +125,11 @@ if ($customer_id) {
             $stmt->store_result();
             $stmt->bind_result($oref, $created);
             while ($stmt->fetch()) {
-                // Fetch all items for this order_ref
+                // Fetch all items for this order_ref from order_items (normalized)
                 $items = [];
-                $item_stmt = $order_conn->prepare("SELECT product_name, product_size, quantity, unit_price FROM orders WHERE customer_id = ? AND order_ref = ? AND created_at = ?");
+                $item_stmt = $order_conn->prepare("SELECT product_name, product_size, quantity, unit_price FROM order_items WHERE order_ref = ?");
                 if ($item_stmt) {
-                    $item_stmt->bind_param("iss", $customer_id, $oref, $created);
+                    $item_stmt->bind_param("s", $oref);
                     $item_stmt->execute();
                     $item_stmt->bind_result($pname, $psize, $qty, $uprice);
                     while ($item_stmt->fetch()) {
@@ -276,15 +276,26 @@ if ($customer_id) {
                                 <th style="text-align:left; padding:8px 6px; font-size:15px;">Qty</th>
                                 <th style="text-align:left; padding:8px 6px; font-size:15px;">Price</th>
                                 <th style="text-align:left; padding:8px 6px; font-size:15px;">Date</th>
+                                <th style="text-align:left; padding:8px 6px; font-size:15px;">Total</th>
                             </tr>
                         </thead>
                         <tbody>
                             <?php foreach ($orders as $order): ?>
+                                <?php
+                                    $order_total = 0;
+                                    foreach ($order['items'] as $item) {
+                                        $order_total += ((float)($item['unit_price'] ?? 0)) * ((int)($item['quantity'] ?? 0));
+                                    }
+                                    if ($order_total > 0) {
+                                        $order_total += 50; // Add shipping fee
+                                    }
+                                ?>
                                 <?php if (count($order['items']) === 0): ?>
                                     <tr>
                                         <td style="padding:7px 6px; color:#222; font-size:14px;">#<?= htmlspecialchars($order['order_ref'] ?? '-') ?></td>
                                         <td colspan="3" style="padding:7px 6px; color:#888; font-size:14px;">No items</td>
                                         <td style="padding:7px 6px; color:#888; font-size:13px;\"><?= htmlspecialchars($order['created_at'] ?? '-') ?></td>
+                                        <td style="padding:7px 6px; color:#888; font-size:13px;">₱0.00</td>
                                     </tr>
                                 <?php else: ?>
                                     <?php foreach ($order['items'] as $idx => $item): ?>
@@ -302,6 +313,7 @@ if ($customer_id) {
                                             <td style="padding:7px 6px; color:#222; font-size:14px;">₱<?= number_format((float)($item['unit_price'] ?? 0),2) ?></td>
                                             <?php if ($idx === 0): ?>
                                                 <td style="padding:7px 6px; color:#888; font-size:13px;\" rowspan="<?= count($order['items']) ?>"><?= htmlspecialchars($order['created_at'] ?? '-') ?></td>
+                                                <td style="padding:7px 6px; color:#222; font-size:14px; font-weight:bold; background:#f5f5f5;" rowspan="<?= count($order['items']) ?>">₱<?= number_format($order_total,2) ?></td>
                                             <?php endif; ?>
                                         </tr>
                                     <?php endforeach; ?>
